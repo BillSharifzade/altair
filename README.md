@@ -58,7 +58,7 @@ Routes: `GET /`, `GET /health`, `GET /v1/info`, `GET|PUT|DELETE /v1/vectors/{id}
 
 All figures: **100 000 vectors** (the first 100 000 of the SIFT1M base set, 128 dimensions, L2), the 1 000 official queries, k = 10, `m` = 16, `ef_construction` = 128. Intel Core i7-13620H, restricted to 6 threads on a machine that was shared with other work (load average 4.65 at the start of the run). One run; the numbers move by several percent between runs. Recall is against exact brute-force search over the raw vectors, computed by the benchmark itself.
 
-Reproduce with `scripts/bench.sh` (downloads the 168 MB SIFT archive once, about three minutes afterwards).
+Reproduce with `scripts/bench.sh` (downloads the 168 MB SIFT archive once; the run that produced these figures took 2 min 43 s after the build, with the data already on disk).
 
 ![Recall against queries per second](assets/recall-qps.svg)
 

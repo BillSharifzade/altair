@@ -5,7 +5,7 @@
 # archive once, checks its MD5, keeps the first 100 000 base vectors and the first 1 000
 # query vectors in data/ (git-ignored), and removes the archive.
 #
-# Usage: scripts/bench.sh            # about two to three minutes on a quiet machine
+# Usage: scripts/bench.sh            # under three minutes once the data is on disk
 # Env:   ALTAIR_BENCH_N, ALTAIR_BENCH_NQ, ALTAIR_BENCH_THREADS, ALTAIR_DATA_DIR
 set -euo pipefail
 cd "$(dirname "$0")/.."
