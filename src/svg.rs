@@ -131,7 +131,7 @@ text{{fill:#8a9696}}.bg{{fill:#0b0d0e}}.grid{{stroke:#1c2323}}.axis{{stroke:#4a5
                 py(y)
             );
         }
-        let ly = t + 8.0 + 18.0 * i as f64;
+        let ly = h - b - 14.0 - 18.0 * (series.len() - 1 - i) as f64;
         let _ = write!(
             s,
             r#"<line class="ln {class}" x1="{:.1}" y1="{ly:.1}" x2="{:.1}" y2="{ly:.1}"/><text class="lab" x="{:.1}" y="{:.1}">{}</text>"#,
