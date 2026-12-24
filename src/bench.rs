@@ -796,6 +796,23 @@ fn report(a: &Args, out: Style) -> Result<()> {
             (_, true) => "8-bit codes, exact rescore",
             (_, false) => "full vectors",
         };
+        if r.machine.kernels == "scalar" {
+            // A short sweep: list its points instead of picking recall targets.
+            for p in &r.sweep {
+                println!(
+                    "| {name} | {:.1} s ({} threads) | {:.0} B | {:.3} | {} | {} | {:.0} µs | {:.0} µs |",
+                    r.build_secs,
+                    r.build_threads,
+                    r.rss_per_vector,
+                    p.recall,
+                    p.ef,
+                    style::count(p.qps as usize),
+                    p.p50_us,
+                    p.p99_us
+                );
+            }
+            continue;
+        }
         for target in [0.90, 0.95, 0.99] {
             match r.sweep.iter().find(|p| p.recall >= target) {
                 Some(p) => println!(
