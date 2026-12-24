@@ -25,6 +25,9 @@ pub const MAX_CONDITIONS: usize = 64;
 /// Most values in one `$in` list.
 pub const MAX_IN_VALUES: usize = 1024;
 
+/// One end of a range: the value and whether it is inclusive.
+pub type Limit = (i64, bool);
+
 /// A parsed filter.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Filter {
@@ -55,9 +58,9 @@ pub enum Test {
     /// Integer comparison.
     Range {
         /// Lower bound and whether it is inclusive.
-        lo: Option<(i64, bool)>,
+        lo: Option<Limit>,
         /// Upper bound and whether it is inclusive.
-        hi: Option<(i64, bool)>,
+        hi: Option<Limit>,
     },
     /// The attribute is present (`true`) or absent (`false`).
     Exists(bool),
@@ -155,7 +158,7 @@ impl Parser {
         if ops.is_empty() {
             return Err(Error::invalid(format!("{path}: no operator given")));
         }
-        let (mut lo, mut hi): (Option<(i64, bool)>, Option<(i64, bool)>) = (None, None);
+        let (mut lo, mut hi): (Option<Limit>, Option<Limit>) = (None, None);
         let mut single: Option<Test> = None;
         for (op, val) in ops {
             let here = format!("{path}.{op}");

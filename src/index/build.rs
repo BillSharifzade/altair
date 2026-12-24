@@ -98,11 +98,12 @@ impl Graph {
             }
         }
         // A node that found nobody (for example, when every other node is deleted) must still be reachable.
-        if let Some(e) = self.entry {
-            if self.neighbors(id, 0).is_empty() && e != id {
-                self.set_neighbors(id, 0, &[e]);
-                self.add_reverse(metric, e, id, 0);
-            }
+        if let Some(e) = self
+            .entry
+            .filter(|&e| e != id && self.neighbors(id, 0).is_empty())
+        {
+            self.set_neighbors(id, 0, &[e]);
+            self.add_reverse(metric, e, id, 0);
         }
         if self.entry.is_none() || plan.level > self.top {
             self.entry = Some(id);

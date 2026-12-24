@@ -868,9 +868,7 @@ mod tests {
             .chain([full.len() - 1, full.len()])
         {
             let copy = TempDir::new().unwrap();
-            for f in [CONFIG] {
-                fs::copy(dir.path().join(f), copy.path().join(f)).unwrap();
-            }
+            fs::copy(dir.path().join(CONFIG), copy.path().join(CONFIG)).unwrap();
             fs::write(copy.path().join(WAL), &full[..cut]).unwrap();
             let (db, rep) = Db::open(copy.path(), opts()).unwrap();
             let whole = ends.iter().filter(|&&e| e <= cut).count();

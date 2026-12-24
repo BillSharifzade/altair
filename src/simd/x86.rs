@@ -17,10 +17,10 @@ use std::arch::x86_64::{
 
 static AVX2: Kernels = Kernels {
     name: "avx2+fma",
-    l2: l2,
-    dot: dot,
-    l2_u8: l2_u8,
-    dot_u8: dot_u8,
+    l2,
+    dot,
+    l2_u8,
+    dot_u8,
 };
 
 /// The AVX2 kernels, when the running CPU can execute them.

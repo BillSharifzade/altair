@@ -384,14 +384,13 @@ fn searches_run_while_writers_insert_update_and_delete() {
             });
         }
         let writer = s.spawn(|| {
-            for i in 1200..2000usize {
-                ix.upsert(i as u64, &data[i], &demo_attrs(i as u64))
-                    .unwrap();
+            for (i, v) in data.iter().enumerate().skip(1200) {
+                ix.upsert(i as u64, v, &demo_attrs(i as u64)).unwrap();
                 if i % 4 == 0 {
                     ix.delete((i - 1200) as u64);
                 }
                 if i % 7 == 0 {
-                    ix.upsert((i - 1000) as u64, &data[i], &vec![]).unwrap();
+                    ix.upsert((i - 1000) as u64, v, &vec![]).unwrap();
                 }
             }
         });

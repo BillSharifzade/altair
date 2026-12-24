@@ -193,7 +193,7 @@ pub(crate) fn build<M: Metric>(
             upper += 1;
             upper <= BACKGROUND_UPPER
         } else {
-            n as usize % flat_step == 0
+            (n as usize).is_multiple_of(flat_step)
         };
         if take {
             background.push(place(n));

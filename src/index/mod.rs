@@ -351,6 +351,18 @@ impl<M: Metric> Index<M> {
             .collect()
     }
 
+    /// A live item chosen by `seed`, with its stored vector.
+    pub fn sample(&self, seed: u64) -> Option<(u64, Vec<f32>)> {
+        let g = self.graph.read();
+        let live = g.postings.live();
+        let n = live.len();
+        if n == 0 {
+            return None;
+        }
+        let node = live.select((seed % n) as u32)?;
+        Some((g.ext_ids[node as usize], g.vector(node).to_vec()))
+    }
+
     /// Counts and sizes.
     pub fn stats(&self) -> IndexStats {
         let g = self.graph.read();

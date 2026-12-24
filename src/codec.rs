@@ -107,8 +107,10 @@ impl<'a> Reader<'a> {
     pub fn f32s(&mut self, n: usize) -> R<Vec<f32>> {
         let raw = self.bytes(n.checked_mul(4).ok_or("length overflow")?)?;
         Ok(raw
-            .chunks_exact(4)
-            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| f32::from_le_bytes(*c))
             .collect())
     }
 }

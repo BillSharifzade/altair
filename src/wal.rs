@@ -213,22 +213,18 @@ fn scan_with(bytes: &[u8], strict: bool) -> Result<Scan> {
             }
             None => {
                 // A torn write cannot produce a complete, checksummed record with the wrong number.
-                if let Some((range, _)) = frame_at(bytes, pos).filter(|_| strict) {
-                    if range.len() >= 8 {
-                        return Err(bad(format!(
-                            "the record at byte {pos} is intact but out of sequence; the log has lost records"
-                        )));
-                    }
+                if strict && frame_at(bytes, pos).is_some() {
+                    return Err(bad(format!(
+                        "the record at byte {pos} is intact but out of sequence; the log has lost records"
+                    )));
                 }
                 // Is there a later record that is intact? Then this is damage, not a torn write.
                 for later in (pos + 1..bytes.len()).filter(|_| strict) {
-                    if let Some((range, _)) = frame_at(bytes, later) {
-                        if range.len() >= 8 {
-                            return Err(bad(format!(
-                                "the record at byte {pos} is damaged, but an intact record follows at byte {later}; \
-                                 refusing to discard acknowledged writes"
-                            )));
-                        }
+                    if frame_at(bytes, later).is_some() {
+                        return Err(bad(format!(
+                            "the record at byte {pos} is damaged, but an intact record follows at byte {later}; \
+                             refusing to discard acknowledged writes"
+                        )));
                     }
                 }
                 break;
@@ -257,6 +253,10 @@ pub trait LogFile: Send {
     fn syncer(&self) -> io::Result<Syncer>;
     /// Current length in bytes.
     fn len(&self) -> u64;
+    /// Whether the file holds no bytes.
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
 }
 
 /// Makes appended data durable.
@@ -651,7 +651,7 @@ mod tests {
             }
         });
         let n = syncs.load(Ordering::SeqCst);
-        assert!(n >= 10 && n < 80, "{n} syncs for 80 writes");
+        assert!((10..80).contains(&n), "{n} syncs for 80 writes");
         assert_eq!(wal.last_seq(), 80);
     }
 }
