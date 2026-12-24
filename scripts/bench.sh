@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Reproduces every performance figure in the README.
 #
-# Data: SIFT1M from http://corpus-texmex.irisa.fr/ (CC0). The script downloads the 168 MB
+# Data: SIFT1M from http://corpus-texmex.irisa.fr/ (its authors waived all rights). The script downloads the 168 MB
 # archive once, checks its MD5, keeps the first 100 000 base vectors and the first 1 000
 # query vectors in data/ (git-ignored), and removes the archive.
 #
