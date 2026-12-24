@@ -8,6 +8,7 @@
 mod build;
 mod graph;
 mod heap;
+mod persist;
 mod search;
 mod trace;
 mod viz;
@@ -312,6 +313,19 @@ impl<M: Metric> Index<M> {
             }
             None => false,
         }
+    }
+
+    /// Check that a vector would be accepted by [`Index::upsert`], without storing it.
+    ///
+    /// # Errors
+    /// Returns the reason the vector is refused.
+    pub fn check_vector(&self, v: &[f32]) -> Result<()> {
+        self.prepared(v).map(|_| ())
+    }
+
+    /// Nodes stored, counting deleted ones that have not been compacted away.
+    pub fn node_count(&self) -> usize {
+        self.graph.read().len()
     }
 
     /// Whether an item with this id exists.
