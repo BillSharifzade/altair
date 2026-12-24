@@ -141,6 +141,9 @@ enum Command {
         /// File holding the bearer token; the `ALTAIR_TOKEN` variable is used if this is not given.
         #[arg(long)]
         token_file: Option<PathBuf>,
+        /// Seconds a client may take to send the headers of a request.
+        #[arg(long, default_value_t = 10)]
+        header_timeout_secs: u64,
         /// Write a snapshot every this many seconds while the log is non-empty (0 turns it off).
         #[arg(long, default_value_t = 0)]
         checkpoint_secs: u64,
@@ -290,8 +293,15 @@ pub fn run(cli: Cli) -> Result<()> {
             db,
             addr,
             token_file,
+            header_timeout_secs,
             checkpoint_secs,
-        } => serve(&db, addr, token_file.as_deref(), checkpoint_secs),
+        } => serve(
+            &db,
+            addr,
+            token_file.as_deref(),
+            header_timeout_secs,
+            checkpoint_secs,
+        ),
         Command::Repair { dir } => {
             let removed = db::repair(&dir)?;
             println!("{removed} bytes removed from the log");
@@ -551,6 +561,7 @@ fn serve(
     db: &DbArgs,
     addr: SocketAddr,
     token_file: Option<&Path>,
+    header_timeout_secs: u64,
     checkpoint_secs: u64,
 ) -> Result<()> {
     let token = read_token(token_file)?;
@@ -564,6 +575,7 @@ fn serve(
     let database = Arc::new(database);
     let mut cfg = ServerConfig::new(addr);
     cfg.token = token;
+    cfg.header_timeout = Duration::from_secs(header_timeout_secs.max(1));
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .max_blocking_threads(cfg.max_inflight)

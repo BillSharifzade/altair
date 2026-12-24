@@ -58,6 +58,9 @@ pub struct Args {
     /// Also measure recall after deleting and updating a large share of the items.
     #[arg(long)]
     mutate: bool,
+    /// Name of this run in the report; defaults to `full` or `quantized`.
+    #[arg(long)]
+    label: Option<String>,
     /// Write the results to this JSON file.
     #[arg(long)]
     out: Option<PathBuf>,
@@ -110,6 +113,14 @@ struct MutateRow {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+struct KernelTime {
+    name: String,
+    l2_ns: f64,
+    dot_ns: f64,
+    l2_u8_ns: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Run {
     label: String,
     machine: Machine,
@@ -125,6 +136,7 @@ struct Run {
     rss_per_vector: f64,
     accounted_per_vector: f64,
     ground_truth_secs: f64,
+    kernel_ns: Vec<KernelTime>,
     sweep: Vec<Point>,
     throughput_threads: usize,
     throughput_ef: usize,
@@ -309,6 +321,59 @@ fn run_queries(ix: &Index<Builtin>, queries: &Vectors, opts: &SearchOptions) -> 
     })
 }
 
+/// Nanoseconds per distance at this dimension, for each kernel set this CPU has.
+fn kernel_times(dim: usize) -> Vec<KernelTime> {
+    let mut rng = Rng(42);
+    let f: Vec<f32> = (0..dim * 512)
+        .map(|_| (rng.next() % 2000) as f32 / 10.0)
+        .collect();
+    let u: Vec<u8> = (0..dim * 512).map(|_| rng.next() as u8).collect();
+    let mut sets = vec![Kernels::scalar()];
+    sets.extend(Kernels::accelerated());
+    let reps = 400_000usize;
+    sets.into_iter()
+        .map(|k| {
+            let time = |mut one: Box<dyn FnMut(usize) -> f64>| {
+                let t = Instant::now();
+                let mut sink = 0.0;
+                for i in 0..reps {
+                    sink += one(i);
+                }
+                std::hint::black_box(sink);
+                t.elapsed().as_secs_f64() * 1e9 / reps as f64
+            };
+            let (fa, fb) = (f.clone(), f.clone());
+            let (ua, ub) = (u.clone(), u.clone());
+            let (l2, dot) = (k.l2, k.dot);
+            let (l2u, _) = (k.l2_u8, k.dot_u8);
+            KernelTime {
+                name: k.name.to_owned(),
+                l2_ns: time(Box::new(move |i| {
+                    f64::from(l2(
+                        &fa[(i % 512) * dim..][..dim],
+                        &fb[((i * 7 + 1) % 512) * dim..][..dim],
+                    ))
+                })),
+                dot_ns: time(Box::new({
+                    let (a, b) = (f.clone(), f.clone());
+                    move |i| {
+                        f64::from(dot(
+                            &a[(i % 512) * dim..][..dim],
+                            &b[((i * 7 + 1) % 512) * dim..][..dim],
+                        ))
+                    }
+                })),
+                l2_u8_ns: time(Box::new(move |i| {
+                    f64::from(l2u(
+                        &ua[(i % 512) * dim..][..dim],
+                        &ub[((i * 7 + 1) % 512) * dim..][..dim],
+                    ))
+                })),
+            }
+        })
+        .collect()
+}
+
 fn percentile(sorted: &[f64], p: f64) -> f64 {
     if sorted.is_empty() {
         return 0.0;
@@ -482,7 +547,10 @@ pub fn run(a: &Args, out: Style) -> Result<()> {
     );
 
     let mut run = Run {
-        label: if quantize { "quantized" } else { "full" }.to_owned(),
+        label: a
+            .label
+            .clone()
+            .unwrap_or_else(|| if quantize { "quantized" } else { "full" }.to_owned()),
         machine: machine(threads),
         n: base.len(),
         dim: base.dim,
@@ -496,6 +564,7 @@ pub fn run(a: &Args, out: Style) -> Result<()> {
         rss_per_vector: rss_per,
         accounted_per_vector: acc_per,
         ground_truth_secs: gt_secs,
+        kernel_ns: kernel_times(base.dim),
         sweep,
         throughput_threads: threads,
         throughput_ef: tef,
@@ -722,10 +791,10 @@ fn report(a: &Args, out: Style) -> Result<()> {
     );
     println!("|---|---|---|---|---|---|---|---|");
     for r in &runs {
-        let name = if r.quantize {
-            "8-bit codes, exact rescore"
-        } else {
-            "full vectors"
+        let name = match (r.machine.kernels.as_str(), r.quantize) {
+            ("scalar", _) => "8-bit codes, scalar kernels",
+            (_, true) => "8-bit codes, exact rescore",
+            (_, false) => "full vectors",
         };
         for target in [0.90, 0.95, 0.99] {
             match r.sweep.iter().find(|p| p.recall >= target) {
@@ -748,13 +817,27 @@ fn report(a: &Args, out: Style) -> Result<()> {
         }
     }
     println!();
+    if let Some(r) = runs.iter().find(|r| !r.kernel_ns.is_empty()) {
+        println!(
+            "| distance kernel, {} dimensions | l2 f32 | dot f32 | l2 on u8 codes |",
+            r.dim
+        );
+        println!("|---|---|---|---|");
+        for k in &r.kernel_ns {
+            println!(
+                "| {} | {:.1} ns | {:.1} ns | {:.1} ns |",
+                k.name, k.l2_ns, k.dot_ns, k.l2_u8_ns
+            );
+        }
+        println!();
+    }
     for r in &runs {
         println!(
             "Throughput, {} ({} threads, ef={}): {} queries/s",
-            if r.quantize {
-                "8-bit codes"
-            } else {
-                "full vectors"
+            match (r.machine.kernels.as_str(), r.quantize) {
+                ("scalar", _) => "scalar kernels",
+                (_, true) => "8-bit codes",
+                (_, false) => "full vectors",
             },
             r.throughput_threads,
             r.throughput_ef,
@@ -800,6 +883,7 @@ fn report(a: &Args, out: Style) -> Result<()> {
     if let Some(path) = &a.svg {
         let series: Vec<svg::Series> = runs
             .iter()
+            .filter(|r| r.machine.kernels != "scalar")
             .map(|r| svg::Series {
                 name: if r.quantize {
                     "walk on 8-bit codes, exact rescore".to_owned()
