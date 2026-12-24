@@ -8,7 +8,7 @@ A vector search database in one Rust binary: an HNSW index with filters applied 
 
 ## Try it
 
-Needs Rust 1.89 or newer.
+The manifest declares Rust 1.89 as the minimum; it has only been built with 1.100.
 
 ```sh
 cargo build --release
@@ -131,7 +131,7 @@ cargo run --release --example custom_metric
 ## Limits
 
 - One collection per server. No replication, no sharding.
-- Everything is in memory. The database is as large as its vectors, codes, links and posting lists; opening it reads the snapshot into RAM. A 100 000-vector, 128-dimension database takes about 118 MB.
+- Everything is in memory. The database is as large as its vectors, codes, links and posting lists; opening it reads the snapshot into RAM. The server accounts about 118 MB for the 100 000-vector, 128-dimension database used above.
 - Writes are serialised; checkpoints and compaction block writers (not readers). Compaction needs room for a second copy of the graph.
 - A write is visible to searches a moment before it is durable.
 - Attributes are integers, booleans and strings (32 per vector). No floats, no text search.
