@@ -1,0 +1,58 @@
+[package]
+name = "altair"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "A vector search database in a single binary: HNSW, filters during the walk, a checksummed write-ahead log and atomic snapshots."
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+keywords = ["vector-search", "hnsw", "database", "ann"]
+categories = ["database-implementations", "algorithms"]
+
+[dependencies]
+bytes = "1.12.2"
+clap = { version = "4.6.10", default-features = false, features = ["derive", "std", "help", "usage", "error-context"] }
+crc32fast = "1.5.6"
+http-body-util = "0.1.5"
+hyper = { version = "1.13.1", default-features = false, features = ["server", "http1"] }
+hyper-util = { version = "0.1.22", default-features = false, features = ["tokio", "server"] }
+parking_lot = "0.13.0"
+roaring = "0.12.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+subtle = "2.6.1"
+thiserror = "2.0.24"
+tokio = { version = "1.55.0", default-features = false, features = ["rt-multi-thread", "net", "macros", "signal", "time", "sync"] }
+
+[dev-dependencies]
+proptest = "1.12.0"
+tempfile = "3.27.0"
+
+[lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+print_stdout = "allow"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.test]
+debug = "line-tables-only"
+opt-level = 1
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+debug = false
