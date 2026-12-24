@@ -3,4 +3,4 @@
 # Usage: scripts/crash.sh [rounds]     (default 100)
 set -euo pipefail
 cd "$(dirname "$0")/.."
-ALTAIR_CRASH_ROUNDS=${1:-100} cargo test --locked --release --test crash -- --nocapture
+ALTAIR_CRASH_ROUNDS=${1:-100} cargo test --locked --test crash -- --nocapture

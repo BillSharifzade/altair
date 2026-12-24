@@ -409,6 +409,8 @@ fn load(
     }
     flush(&mut pending, &mut total)?;
     let secs = t.elapsed().as_secs_f64().max(1e-9);
+    // Opening from a snapshot is much faster than replaying the log, so leave one behind.
+    database.checkpoint()?;
     eprintln!();
     println!(
         "loaded {} vectors in {:.1} s ({} per second)",

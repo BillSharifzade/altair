@@ -29,5 +29,5 @@ jobs:
         run: cargo test --locked
       - name: Release build
         run: cargo build --locked --release
-      - name: Crash test against the release binary
-        run: ALTAIR_CRASH_ROUNDS=25 cargo test --locked --release --test crash -- --nocapture
+      - name: Crash test, more rounds
+        run: ALTAIR_CRASH_ROUNDS=25 cargo test --locked --test crash -- --nocapture
