@@ -47,14 +47,14 @@ struct Knowledge {
     next_version: u64,
 }
 
-/// An operation sent as one request, with the resulting state per id.
+/// An operation sent as one request: for each id, the state before and the state it would produce.
 struct Sent {
-    results: Vec<(u64, State)>,
+    results: Vec<(u64, State, State)>,
 }
 
 struct Shared {
     know: Mutex<HashMap<u64, Knowledge>>,
-    in_flight: Mutex<Vec<Sent>>,
+    in_flight: Mutex<HashMap<u64, Sent>>,
     acked_ops: Mutex<u64>,
 }
 
@@ -99,21 +99,25 @@ fn writer(
                     maybe: None,
                     next_version: 1,
                 });
+                let before = k.acked.clone();
                 if rng(&mut seed).is_multiple_of(5) && k.acked != State::Absent {
                     ops.push(json!({"op": "delete", "id": id}));
-                    results.push((id, State::Absent));
+                    results.push((id, before, State::Absent));
                 } else {
                     let v = k.next_version;
                     k.next_version += 1;
                     ops.push(json!({"op": "upsert", "id": id, "vector": vector(id, v), "attrs": {"v": v, "w": who}}));
-                    results.push((id, State::Version(v)));
+                    results.push((id, before, State::Version(v)));
                 }
-                k.maybe = Some(results.last().unwrap().1.clone());
+                k.maybe = Some(results.last().unwrap().2.clone());
             }
         }
-        shared.in_flight.lock().unwrap().push(Sent {
-            results: results.clone(),
-        });
+        shared.in_flight.lock().unwrap().insert(
+            who,
+            Sent {
+                results: results.clone(),
+            },
+        );
         let body = json!({"ops": ops}).to_string();
         let ok = common::request(addr, "POST", "/v1/batch", Some(&body), None)
             .is_ok_and(|(c, _)| c == 200);
@@ -121,13 +125,13 @@ fn writer(
             return; // The server died; the operation stays "maybe".
         }
         let mut know = shared.know.lock().unwrap();
-        for (id, st) in results {
+        for (id, _, st) in results {
             if let Some(k) = know.get_mut(&id) {
                 k.acked = st;
                 k.maybe = None;
             }
         }
-        shared.in_flight.lock().unwrap().pop();
+        shared.in_flight.lock().unwrap().remove(&who);
         *shared.acked_ops.lock().unwrap() += 1;
     }
 }
@@ -180,7 +184,7 @@ fn acknowledged_writes_survive_sigkill() {
     );
     let shared = Arc::new(Shared {
         know: Mutex::new(HashMap::new()),
-        in_flight: Mutex::new(Vec::new()),
+        in_flight: Mutex::new(HashMap::new()),
         acked_ops: Mutex::new(0),
     });
     let mut seed = 0xa17a_1124u64;
@@ -191,7 +195,9 @@ fn acknowledged_writes_survive_sigkill() {
         let server = Server::start(&db, 41310, &[]);
         // Resolve what the previous round left undecided, now that the data has been recovered.
         let ids: Vec<u64> = shared.know.lock().unwrap().keys().copied().collect();
-        let sent: Vec<Sent> = std::mem::take(&mut *shared.in_flight.lock().unwrap());
+        let sent: Vec<Sent> = std::mem::take(&mut *shared.in_flight.lock().unwrap())
+            .into_values()
+            .collect();
         total_in_flight += sent.len();
         for id in &ids {
             let seen = observe(&server, *id);
@@ -216,16 +222,16 @@ fn acknowledged_writes_survive_sigkill() {
         }
         // A batch is applied entirely or not at all.
         for batch in sent.iter().filter(|b| b.results.len() > 1) {
+            // An element is informative if applying it changes the state: an upsert always does,
+            // a delete only if the id was present.
             let applied: Vec<bool> = batch
                 .results
                 .iter()
-                .map(|(id, st)| shared.know.lock().unwrap()[id].acked == *st)
+                .filter(|(_, before, after)| before != after)
+                .map(|(id, _, after)| shared.know.lock().unwrap()[id].acked == *after)
                 .collect();
-            // A result equal to the earlier state proves nothing; versions never repeat, so only deletes of absent ids do.
             assert!(
-                applied.iter().all(|&a| a)
-                    || applied.iter().all(|&a| !a)
-                    || batch.results.iter().any(|(_, s)| *s == State::Absent),
+                applied.iter().all(|&a| a) || applied.iter().all(|&a| !a),
                 "round {round}: a batch was applied in part: {applied:?} {:?}",
                 batch.results
             );

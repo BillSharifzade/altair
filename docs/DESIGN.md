@@ -7,7 +7,7 @@ what each part does, why it was built that way, and where it stops.
 ## The graph
 
 The index is a hierarchical navigable small-world graph (Malkov and Yashunin).
-A node draws its top layer from a geometric distribution with mean `1/ln m`.
+A node draws its top layer as `floor(-ln(u) / ln m)` for a uniform `u`, capped at 15, so each layer holds about `1/m` of the one below.
 A search enters at the top, moves greedily down to layer 1, then runs a
 best-first search of width `ef` on layer 0.
 
@@ -34,7 +34,7 @@ split in two:
 Many inserts can plan at once while searches run. Two inserts that plan at the
 same moment do not see each other, so the nodes they add in the same window
 are not linked to each other by their own plans. They still become reachable
-through the shared neighbours, and the recall measurements below include
+through the shared neighbours, and the recall measurements in the README include
 graphs built this way (the benchmark builds with several threads).
 
 A graph can be replaced by compaction. Plans carry an epoch and are discarded if
@@ -97,7 +97,9 @@ The cost of that grows as the filter gets narrower: about `ef · 2m · live/matc
 distance evaluations. A scan of the matches costs `matches`. The search takes the
 scan when `matches ≤ 2·sqrt(ef · 2m · live)`, which is where the two costs meet
 once the scan's sequential memory access is allowed to be a little dearer per item.
-The factor 2 is a measured choice, see the filter table in the README. If a walk
+The factor 2 is a conservative choice, not a fitted one; the filter table in the
+README shows the walk and the scan side by side at each share, and at 10% they are
+within about 10% of each other, which is the neighbourhood of the crossover. If a walk
 runs past its evaluation budget anyway (the matching nodes may sit far from the
 query) it is abandoned and the scan answers, so the result is exact whenever the
 walk would have been unreliable.
@@ -180,8 +182,9 @@ The server uses `hyper` directly. Connections, request-header time, body size,
 body time and concurrent requests are all bounded. A client that has not finished
 its headers after the timeout is dropped. A body larger than 32 MiB is refused
 from its `Content-Length` before it is read, and a body without one is cut off by a
-limiting reader. Work runs on a bounded pool, and a request that finds the pool
-full gets 503 instead of waiting. JSON is parsed with `serde_json`'s depth limit
+limiting reader. At most 32 requests run at once, and a request that finds
+no free slot gets 503 instead of waiting; the work itself runs on tokio's blocking
+threads, so a slow search does not hold up connection handling. JSON is parsed with `serde_json`'s depth limit
 and `deny_unknown_fields`, so a misspelt field is an error and not ignored.
 
 A bearer token, if configured, is compared in constant time. The server will not
@@ -212,9 +215,8 @@ that of squared L2 or of the negated inner product, so the walk may use codes).
 The built-in cosine metric is `prepare` plus negated inner product. A snapshot
 records the metric's name and refuses to open under another.
 
-A metric must return finite values for finite input and must not return negative
-infinity. It need not satisfy the triangle inequality, but graph search works
-badly without something like it.
+A metric should return finite values for finite input. It need not satisfy the
+triangle inequality, but graph search works badly without something like it.
 
 ## What is not built
 
