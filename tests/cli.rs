@@ -7,7 +7,8 @@ use common::cli;
 use std::fs;
 use std::io::Write;
 
-fn setup(n: u32) -> (tempfile::TempDir, String) {
+/// A database loaded with the `load` command, which leaves a snapshot and an empty log.
+fn loaded(n: u32) -> (tempfile::TempDir, String) {
     let tmp = tempfile::tempdir().unwrap();
     let db = tmp.path().join("db").to_str().unwrap().to_owned();
     assert!(cli(&["create", &db, "--dim", "3", "--no-quantize"]).0);
@@ -25,9 +26,27 @@ fn setup(n: u32) -> (tempfile::TempDir, String) {
     (tmp, db)
 }
 
+/// A database whose log holds `n / 10` records and which has no snapshot: it is loaded through a
+/// server that is then killed, as `load` and a clean shutdown both leave a snapshot behind.
+fn setup(n: u32, port: u16) -> (tempfile::TempDir, String) {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("db").to_str().unwrap().to_owned();
+    assert!(cli(&["create", &db, "--dim", "3", "--no-quantize"]).0);
+    let server = common::Server::start(std::path::Path::new(&db), port, &[]);
+    for start in (0..n).step_by(10) {
+        let ops: Vec<String> = (start..start + 10)
+            .map(|i| format!("{{\"op\":\"upsert\",\"id\":{i},\"vector\":[{i},0,1],\"attrs\":{{\"even\":{}}}}}", i % 2 == 0))
+            .collect();
+        let body = format!("{{\"ops\":[{}]}}", ops.join(","));
+        assert_eq!(server.req("POST", "/v1/batch", Some(&body)).0, 200);
+    }
+    server.kill9();
+    (tmp, db)
+}
+
 #[test]
 fn create_load_search_and_inspect() {
-    let (_tmp, db) = setup(50);
+    let (_tmp, db) = loaded(50);
     let (ok, out, err) = cli(&["search", &db, "--vector", "7.4,0,1", "-k", "3", "--attrs"]);
     assert!(ok, "{err}");
     let ids: Vec<&str> = out
@@ -57,7 +76,10 @@ fn create_load_search_and_inspect() {
     let (ok, out, _) = cli(&["info", &db]);
     assert!(ok && out.contains("50") && out.contains("kernels"), "{out}");
     let (ok, out, _) = cli(&["info", &db, "--check"]);
-    assert!(ok && out.contains("5 records"), "{out}");
+    assert!(
+        ok && out.contains("50 nodes") && out.contains("0 records"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -87,7 +109,7 @@ fn the_command_line_reports_mistakes_plainly() {
 
 #[test]
 fn a_torn_log_tail_is_removed_on_the_next_open() {
-    let (_tmp, db) = setup(50);
+    let (_tmp, db) = setup(50, 41308);
     let wal = std::path::Path::new(&db).join("wal.log");
     let whole = fs::read(&wal).unwrap();
     // Half of a record, as left by a crash in the middle of a write.
@@ -111,7 +133,7 @@ fn a_torn_log_tail_is_removed_on_the_next_open() {
 
 #[test]
 fn damage_in_the_middle_of_the_log_is_refused_until_repair() {
-    let (_tmp, db) = setup(50);
+    let (_tmp, db) = setup(50, 41309);
     let wal = std::path::Path::new(&db).join("wal.log");
     let mut bytes = fs::read(&wal).unwrap();
     let mid = bytes.len() / 3;
@@ -137,7 +159,7 @@ fn damage_in_the_middle_of_the_log_is_refused_until_repair() {
 
 #[test]
 fn a_second_process_cannot_open_a_database_in_use() {
-    let (_tmp, db) = setup(5);
+    let (_tmp, db) = loaded(5);
     let s = common::Server::start(std::path::Path::new(&db), 41307, &[]);
     let (ok, _, err) = cli(&["info", &db]);
     assert!(
