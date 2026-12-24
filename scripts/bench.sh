@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Reproduces every performance figure in the README.
 #
-# Data: SIFT1M from http://corpus-texmex.irisa.fr/ (CC0). The script downloads the 161 MB
+# Data: SIFT1M from http://corpus-texmex.irisa.fr/ (CC0). The script downloads the 168 MB
 # archive once, checks its MD5, keeps the first 100 000 base vectors and the first 1 000
 # query vectors in data/ (git-ignored), and removes the archive.
 #
@@ -26,7 +26,7 @@ QUERY="$DATA/query_${NQ}.fvecs"
 if [[ ! -s "$BASE" || ! -s "$QUERY" ]]; then
   ARCHIVE="$DATA/sift.tar.gz"
   if [[ ! -s "$ARCHIVE" ]]; then
-    echo "downloading SIFT1M (161 MB) from $URL" >&2
+    echo "downloading SIFT1M (168 MB) from $URL" >&2
     curl --fail --silent --show-error -o "$ARCHIVE" "$URL"
   fi
   echo "$MD5  $ARCHIVE" | md5sum --check --quiet - || { echo "checksum mismatch for $ARCHIVE" >&2; exit 1; }
