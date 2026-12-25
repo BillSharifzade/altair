@@ -149,7 +149,7 @@ pub struct Info {
 #[derive(Debug)]
 pub struct Db {
     dir: PathBuf,
-    _lock: File,
+    _lock: DirLock,
     cfg: DbConfig,
     opts: Options,
     index: Index<Builtin>,
@@ -691,7 +691,21 @@ fn create_dir_durably(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn take_lock(dir: &Path) -> Result<File> {
+/// The lock on the database directory, released when this is dropped.
+///
+/// Closing the file is not enough. If another thread is starting a program at that moment, the
+/// child holds a copy of every descriptor until it runs `exec`, and the lock lives as long as any
+/// copy does. Unlocking releases it at once.
+#[derive(Debug)]
+struct DirLock(File);
+
+impl Drop for DirLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+fn take_lock(dir: &Path) -> Result<DirLock> {
     let f = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -699,7 +713,7 @@ fn take_lock(dir: &Path) -> Result<File> {
         .open(dir.join(LOCK))
         .map_err(ioe("opening the lock file"))?;
     match f.try_lock() {
-        Ok(()) => Ok(f),
+        Ok(()) => Ok(DirLock(f)),
         Err(fs::TryLockError::WouldBlock) => Err(Error::Locked(dir.display().to_string())),
         Err(fs::TryLockError::Error(e)) => Err(Error::io("locking the database", e)),
     }
@@ -865,6 +879,19 @@ mod tests {
             assert_eq!(v, data[i]);
             assert_eq!(a, vec![("n".to_owned(), Scalar::Int(i as i64))]);
         }
+    }
+
+    #[test]
+    fn closing_frees_the_directory_while_a_copy_of_the_lock_is_open() {
+        let dir = tempfile::tempdir().unwrap();
+        drop(Db::create(dir.path(), &cfg(), opts()).unwrap());
+        let (db, _) = Db::open(dir.path(), opts()).unwrap();
+        // What a program being started by another thread holds for a moment.
+        let copy = db._lock.0.try_clone().unwrap();
+        assert!(Db::open(dir.path(), opts()).is_err(), "one user at a time");
+        drop(db);
+        Db::open(dir.path(), opts()).unwrap();
+        drop(copy);
     }
 
     #[test]

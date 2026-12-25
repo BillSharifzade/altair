@@ -1,6 +1,6 @@
 # Testing
 
-`cargo test` runs 96 tests: unit and property tests in the library, and integration tests that start the real binary (`tests/api.rs`, `tests/cli.rs`, `tests/crash.rs`). Integration tests use ports 21300 to 21319.
+`cargo test` runs 97 tests: unit and property tests in the library, and integration tests that start the real binary (`tests/api.rs`, `tests/cli.rs`, `tests/crash.rs`). Integration tests use ports 21300 to 21319.
 
 | where | what it covers |
 |---|---|
