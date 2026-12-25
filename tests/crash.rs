@@ -11,7 +11,7 @@
 //! shows that nothing acknowledged is lost when this process dies. It cannot show what happens
 //! when power is lost; see the README on fsync.
 //!
-//! The number of rounds comes from `ALTAIR_CRASH_ROUNDS` (default 6). Ports 41310-41319.
+//! The number of rounds comes from `ALTAIR_CRASH_ROUNDS` (default 6). Ports 21310-21319.
 
 mod common;
 
@@ -192,7 +192,7 @@ fn acknowledged_writes_survive_sigkill() {
         (0usize, 0usize, 0usize, 0usize);
 
     for round in 0..rounds {
-        let server = Server::start(&db, 41310, &[]);
+        let server = Server::start(&db, 21310, &[]);
         // Resolve what the previous round left undecided, now that the data has been recovered.
         let ids: Vec<u64> = shared.know.lock().unwrap().keys().copied().collect();
         let sent: Vec<Sent> = std::mem::take(&mut *shared.in_flight.lock().unwrap())
@@ -316,7 +316,7 @@ fn acknowledged_writes_survive_sigkill() {
         }
     }
     // One last recovery, to resolve the final round.
-    let server = Server::start(&db, 41310, &[]);
+    let server = Server::start(&db, 21310, &[]);
     let ids: Vec<u64> = shared.know.lock().unwrap().keys().copied().collect();
     for id in &ids {
         let seen = observe(&server, *id);

@@ -10,7 +10,7 @@ use std::net::TcpStream;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// Ports 41300-41309 belong to this file; each test uses its own.
+/// Ports 21300-21309 belong to this file; each test uses its own.
 fn new_db(dir: &std::path::Path, dim: usize, metric: &str) -> String {
     let d = dir.join("db");
     let (ok, _, err) = cli(&[
@@ -36,7 +36,7 @@ fn json_of(r: (u16, String)) -> (u16, Value) {
 fn store_search_filter_update_delete() {
     let tmp = tempfile::tempdir().unwrap();
     let db = new_db(tmp.path(), 3, "l2");
-    let s = Server::start(std::path::Path::new(&db), 41300, &[]);
+    let s = Server::start(std::path::Path::new(&db), 21300, &[]);
     for i in 0..30u32 {
         let body = json!({"vector": [i as f32, 0.0, 1.0], "attrs": {"parity": i % 2, "name": format!("v{i}")}}).to_string();
         let (code, v) = json_of(s.req("PUT", &format!("/v1/vectors/{i}"), Some(&body)));
@@ -106,7 +106,7 @@ fn store_search_filter_update_delete() {
 fn bad_requests_get_useful_messages() {
     let tmp = tempfile::tempdir().unwrap();
     let db = new_db(tmp.path(), 3, "cosine");
-    let s = Server::start(std::path::Path::new(&db), 41301, &[]);
+    let s = Server::start(std::path::Path::new(&db), 21301, &[]);
     let put =
         |id: &str, body: &str| json_of(s.req("PUT", &format!("/v1/vectors/{id}"), Some(body)));
     let msg = |v: &Value| v["error"]["message"].as_str().unwrap_or("").to_owned();
@@ -183,7 +183,7 @@ fn oversized_and_slow_requests_are_cut_off() {
     let db = new_db(tmp.path(), 3, "l2");
     let s = Server::start(
         std::path::Path::new(&db),
-        41302,
+        21302,
         &["--header-timeout-secs", "1"],
     );
 
@@ -226,7 +226,7 @@ fn bearer_token_protects_the_api_but_not_the_page() {
     std::fs::write(&tok, "correct-horse-battery-staple\n").unwrap();
     let s = Server::start(
         std::path::Path::new(&db),
-        41303,
+        21303,
         &["--token-file", tok.to_str().unwrap()],
     );
     let get = |path: &str, token: Option<&str>| request(s.addr, "GET", path, None, token).unwrap();
@@ -265,7 +265,7 @@ fn bearer_token_protects_the_api_but_not_the_page() {
 fn the_server_refuses_to_listen_openly_without_a_token_or_with_a_short_one() {
     let tmp = tempfile::tempdir().unwrap();
     let db = new_db(tmp.path(), 3, "l2");
-    let (ok, _, err) = cli(&["serve", &db, "--addr", "0.0.0.0:41304"]);
+    let (ok, _, err) = cli(&["serve", &db, "--addr", "0.0.0.0:21304"]);
     assert!(!ok && err.contains("not a loopback address"), "{err}");
     let tok = tmp.path().join("short");
     std::fs::write(&tok, "abc").unwrap();
@@ -273,7 +273,7 @@ fn the_server_refuses_to_listen_openly_without_a_token_or_with_a_short_one() {
         "serve",
         &db,
         "--addr",
-        "127.0.0.1:41304",
+        "127.0.0.1:21304",
         "--token-file",
         tok.to_str().unwrap(),
     ]);
@@ -307,7 +307,7 @@ fn a_trace_is_consistent_with_the_search_it_describes() {
     std::fs::write(&file, lines).unwrap();
     let (ok, _, err) = cli(&["load", &db2, file.to_str().unwrap()]);
     assert!(ok, "{err}");
-    let s = Server::start(std::path::Path::new(&db2), 41305, &[]);
+    let s = Server::start(std::path::Path::new(&db2), 21305, &[]);
     let (code, v) = json_of(s.req(
         "POST",
         "/v1/search/trace",
@@ -342,12 +342,12 @@ fn terminating_the_server_writes_a_snapshot_and_exits_cleanly() {
     let tmp = tempfile::tempdir().unwrap();
     let db = new_db(tmp.path(), 3, "l2");
     let mut child = Command::new(BIN)
-        .args(["serve", &db, "--addr", "127.0.0.1:41306"])
+        .args(["serve", &db, "--addr", "127.0.0.1:21306"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let addr = "127.0.0.1:41306".parse().unwrap();
+    let addr = "127.0.0.1:21306".parse().unwrap();
     let t = Instant::now();
     while request(addr, "GET", "/health", None, None).is_err() {
         assert!(t.elapsed() < Duration::from_secs(20));
@@ -386,7 +386,7 @@ fn pages_on_other_sites_cannot_use_the_api() {
     let db = new_db(tmp.path(), 3, "l2");
     let s = Server::start(
         std::path::Path::new(&db),
-        41311,
+        21311,
         &["--allow-host", "vectors.internal"],
     );
     let body = r#"{"ops":[{"op":"upsert","id":1,"vector":[1,2,3]}]}"#;
@@ -420,7 +420,7 @@ fn pages_on_other_sites_cannot_use_the_api() {
 
     // DNS rebinding: the page arrives under the attacker's own name.
     for path in ["/", "/health", "/v1/info", "/v1/vectors/1"] {
-        let (code, text) = call("GET", path, None, &[("Host", "evil.example:41311")]);
+        let (code, text) = call("GET", path, None, &[("Host", "evil.example:21311")]);
         assert_eq!(code, 403, "{path}: {text}");
     }
     assert_eq!(
@@ -460,7 +460,7 @@ fn pages_on_other_sites_cannot_use_the_api() {
 fn head_answers_like_get_without_a_body() {
     let tmp = tempfile::tempdir().unwrap();
     let db = new_db(tmp.path(), 3, "l2");
-    let s = Server::start(std::path::Path::new(&db), 41312, &[]);
+    let s = Server::start(std::path::Path::new(&db), 21312, &[]);
     for path in ["/", "/health", "/v1/info"] {
         let (code, head, body) = request_full(s.addr, "HEAD", path, None, None).unwrap();
         let (gcode, ghead, _) = request_full(s.addr, "GET", path, None, None).unwrap();

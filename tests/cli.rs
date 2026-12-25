@@ -111,7 +111,7 @@ fn the_command_line_reports_mistakes_plainly() {
 
 #[test]
 fn a_torn_log_tail_is_removed_on_the_next_open() {
-    let (_tmp, db) = setup(50, 41308);
+    let (_tmp, db) = setup(50, 21308);
     let wal = std::path::Path::new(&db).join("wal.log");
     let whole = fs::read(&wal).unwrap();
     // Half of a record, as left by a crash in the middle of a write.
@@ -135,7 +135,7 @@ fn a_torn_log_tail_is_removed_on_the_next_open() {
 
 #[test]
 fn damage_in_the_middle_of_the_log_is_refused_until_repair() {
-    let (_tmp, db) = setup(50, 41309);
+    let (_tmp, db) = setup(50, 21309);
     let wal = std::path::Path::new(&db).join("wal.log");
     let mut bytes = fs::read(&wal).unwrap();
     let mid = bytes.len() / 3;
@@ -162,7 +162,7 @@ fn damage_in_the_middle_of_the_log_is_refused_until_repair() {
 #[test]
 fn a_second_process_cannot_open_a_database_in_use() {
     let (_tmp, db) = loaded(5);
-    let s = common::Server::start(std::path::Path::new(&db), 41307, &[]);
+    let s = common::Server::start(std::path::Path::new(&db), 21307, &[]);
     let (ok, _, err) = cli(&["info", &db]);
     assert!(
         !ok && err.contains("locked by another altair process"),
