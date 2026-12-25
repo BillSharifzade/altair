@@ -1,14 +1,14 @@
 //! Inserting a node: find neighbours (read-only), then link it in (exclusive).
 
 use super::graph::{Graph, select_by};
-
-/// Most recent nodes considered when a plan turns out to be stale.
-const MAX_LATE: usize = 1024;
 use super::heap::with_scratch;
 use super::search::{ExactScorer, Live, Scorer};
 use super::trace::NoTrace;
 use crate::attrs::Attrs;
 use crate::metric::Metric;
+
+/// Most recent nodes considered when a plan turns out to be stale.
+const MAX_LATE: usize = 1024;
 
 /// Marks a neighbour in a [`Plan`] that is another member of the same group insert, by its
 /// position in the group, rather than a node already in the graph.
