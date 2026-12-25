@@ -156,6 +156,25 @@ nonsense is therefore rejected rather than searched.
 
 Writes pause while a checkpoint runs; searches do not.
 
+The switch to the new log is arranged so that no failure can leave the database
+writing to a file that has lost its name. Everything that can fail short of the
+final `rename` is done first: the new log is written, synced and opened under a
+temporary name, and its sync handle is duplicated. A failure up to and including
+that rename changes nothing in memory or on disk that matters (the new snapshot,
+if already in place, is covered by the old log, which is still current), and the
+checkpoint can simply be retried. The in-memory switch after the rename cannot
+fail. If the directory sync after the rename fails, the rename may not survive a
+power cut, and records written to the new log would then be lost; so the database
+marks itself failed and refuses every later write (and checkpoint) with its own
+error, `database_failed`, until it is restarted and recovers from what is on disk.
+A failed `fdatasync` of the log does the same: the write that hit it gets an
+internal error, and later writes get `database_failed`. Reads keep working.
+The unit tests inject a failure at each step of a checkpoint and at the log sync,
+and check that every acknowledged write is present after a restart.
+
+Creating a database syncs the parent of each directory it makes, so that the
+directory itself, and not only the files in it, survives a power cut.
+
 ### fsync
 
 `--fsync always` (the default) acknowledges a write after `fdatasync` of the log.
@@ -186,6 +205,18 @@ limiting reader. At most 32 requests run at once, and a request that finds
 no free slot gets 503 instead of waiting; the work itself runs on tokio's blocking
 threads, so a slow search does not hold up connection handling. JSON is parsed with `serde_json`'s depth limit
 and `deny_unknown_fields`, so a misspelt field is an error and not ignored.
+
+Web pages can send requests to a server on the visitor's own machine. Two checks
+keep a page from using this one. The `Host` header must name `localhost`, an IP
+address or a host given with `--allow-host`; a page reaching the server through
+DNS rebinding always arrives under the attacker's name, so it is refused, and
+with it the ability to read answers. On `/v1/` routes an `Origin` header, which
+browsers send on every cross-origin request and on every `POST`, must equal the
+`Host`, and a `Sec-Fetch-Site` other than `same-origin` or `none` is refused. A
+simple cross-site `POST` of a `text/plain` body, which needs no preflight, is
+stopped by the `Origin` check. Clients that are not browsers send none of these
+headers and are unaffected. No CORS headers are ever sent. `HEAD` is answered
+like `GET`.
 
 A bearer token, if configured, is compared in constant time. The server will not
 listen on a non-loopback address without one. A token is at least 16 characters
