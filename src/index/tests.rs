@@ -572,3 +572,37 @@ fn grouped_inserts_replace_ids_and_stay_searchable() {
     let r = mean_recall(&ix, &model, &queries, &opts, |_| true);
     assert!(r >= 0.93, "recall after grouped inserts: {r}");
 }
+
+/// A walk is approximate even for a vector that is stored: it may settle on a neighbour.
+/// The README gives the figures this prints.
+#[test]
+fn a_stored_vector_almost_always_finds_itself() {
+    let (n, dim) = (5000u64, 32);
+    let mut rng = Rng(11);
+    let data: Vec<Vec<f32>> = (0..n)
+        .map(|_| (0..dim).map(|_| rng.gauss()).collect())
+        .collect();
+    let ix = index(MetricKind::L2, dim, false);
+    fill(&ix, &data);
+    let missed = |ef: usize, strategy: Strategy, every: usize| {
+        let opts = SearchOptions {
+            k: 1,
+            ef,
+            strategy,
+            ..Default::default()
+        };
+        (0..n)
+            .step_by(every)
+            .filter(|&id| ix.search(&data[id as usize], &opts).unwrap().0[0].id != id)
+            .count()
+    };
+    let (narrow, wide) = (
+        missed(64, Strategy::Walk, 1),
+        missed(400, Strategy::Walk, 1),
+    );
+    println!(
+        "of {n} stored vectors, the walk missed {narrow} with ef = 64 and {wide} with ef = 400"
+    );
+    assert!(narrow <= 50 && wide <= 10, "missed {narrow} and {wide}");
+    assert_eq!(missed(64, Strategy::Scan, 50), 0, "the scan is exact");
+}

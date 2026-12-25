@@ -251,26 +251,43 @@ fn acknowledged_writes_survive_sigkill() {
             present,
             "round {round}: item count"
         );
-        // The index answers searches sensibly: a stored vector finds itself.
-        if let Some((id, k)) = shared
+        // Stored vectors are found by searching for them: always by the exact scan, and nearly
+        // always by the walk, which is approximate and may miss one in a few hundred.
+        let stored: Vec<(u64, u64)> = shared
             .know
             .lock()
             .unwrap()
             .iter()
-            .find(|(_, k)| k.acked != State::Absent)
-        {
-            let State::Version(v) = k.acked else {
-                unreachable!()
-            };
-            let body = json!({"vector": vector(*id, v), "k": 1}).to_string();
+            .filter_map(|(&id, k)| match k.acked {
+                State::Version(v) => Some((id, v)),
+                State::Absent => None,
+            })
+            .take(40)
+            .collect();
+        let finds = |id: u64, v: u64, strategy: &str| {
+            let body = json!({"vector": vector(id, v), "k": 1, "strategy": strategy}).to_string();
             let (code, out) = server.req("POST", "/v1/search", Some(&body));
             assert_eq!(code, 200, "{out}");
             let out: Value = serde_json::from_str(&out).unwrap();
+            out["hits"][0]["distance"]
+                .as_f64()
+                .is_some_and(|d| d < 1e-3)
+        };
+        let mut missed = Vec::new();
+        for &(id, v) in &stored {
             assert!(
-                out["hits"][0]["distance"].as_f64().unwrap() < 1e-3,
-                "round {round}: {out}"
+                finds(id, v, "scan"),
+                "round {round}: the scan did not find {id}"
             );
+            if !finds(id, v, "walk") {
+                missed.push(id);
+            }
         }
+        assert!(
+            missed.len() * 10 <= stored.len(),
+            "round {round}: the walk missed {missed:?} of {} stored vectors",
+            stored.len()
+        );
 
         // Write until a random moment, then kill.
         let stop = Arc::new(AtomicBool::new(false));

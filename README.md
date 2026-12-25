@@ -110,6 +110,7 @@ Two optional hooks, `prepare` and `quantized`, are described in [docs/DESIGN.md]
 ## Limits
 
 - One collection per server; no replication or sharding. Ids are integers up to 2^53 − 1.
+- The walk is approximate, even for a vector that is stored: of 5 000 random 32-dimensional vectors searched for by their own value, it missed 2 with ef = 64 and 1 with ef = 400. `"strategy": "scan"` is exact.
 - Everything is in memory: about 118 MB for the 100 000-vector database above.
 - Writes are serialised; checkpoints and compaction block writers (not readers). Compaction needs room for a second copy of the graph.
 - A write is visible to searches a moment before it is durable.
