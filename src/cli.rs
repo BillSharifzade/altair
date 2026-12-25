@@ -11,7 +11,7 @@ use crate::server::{self, ServerConfig};
 use crate::style::{self, Style};
 use crate::wal::{Fsync, Op};
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use std::io::{BufRead, Read, Write};
+use std::io::{BufRead, IsTerminal, Read, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -351,6 +351,7 @@ fn load(
     }
     let limit = limit.unwrap_or(usize::MAX);
     let t = Instant::now();
+    let progress = std::io::stderr().is_terminal();
     let mut total = 0usize;
     let mut pending: Vec<Op> = Vec::with_capacity(batch);
     let flush = |pending: &mut Vec<Op>, total: &mut usize| -> Result<()> {
@@ -359,7 +360,9 @@ fn load(
         }
         *total += pending.len();
         database.apply(std::mem::take(pending))?;
-        eprint!("\r{} loaded", style::count(*total));
+        if progress {
+            eprint!("\r{} loaded", style::count(*total));
+        }
         Ok(())
     };
     let is_fvecs = file.extension().is_some_and(|e| e == "fvecs");
@@ -417,7 +420,9 @@ fn load(
     let secs = t.elapsed().as_secs_f64().max(1e-9);
     // Opening from a snapshot is much faster than replaying the log, so leave one behind.
     database.checkpoint()?;
-    eprintln!();
+    if progress {
+        eprintln!();
+    }
     println!(
         "loaded {} vectors in {:.1} s ({} per second)",
         style::count(total),

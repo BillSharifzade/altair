@@ -23,6 +23,8 @@ fn loaded(n: u32) -> (tempfile::TempDir, String) {
     fs::write(&f, lines).unwrap();
     let (ok, _, err) = cli(&["load", &db, f.to_str().unwrap(), "--batch", "10"]);
     assert!(ok, "{err}");
+    // Progress is for terminals; a log or a pipe gets nothing but the result.
+    assert_eq!(err, "", "stderr is not a terminal");
     (tmp, db)
 }
 
