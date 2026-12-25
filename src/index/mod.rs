@@ -279,11 +279,28 @@ impl<M: Metric> Index<M> {
         }
         let next = std::sync::atomic::AtomicUsize::new(0);
         let failure: Mutex<Option<Error>> = Mutex::new(None);
+        let warm = SEQUENTIAL_UNTIL.saturating_sub(self.node_count());
         let work = || {
             loop {
-                let i = next.fetch_add(1, Ordering::Relaxed);
-                let Some(item) = items.get(i) else { break };
-                if let Err(e) = self.insert_prepared(item.id, &prepared[i], &item.attrs) {
+                // The graph is small at first and every node matters to its neighbours, so the
+                // first ones go in one at a time.
+                let size = |from: usize| if from < warm { 1 } else { GROUP };
+                let start = next.load(Ordering::Relaxed);
+                let n = size(start);
+                let start = next.fetch_add(n, Ordering::Relaxed);
+                if start >= items.len() {
+                    break;
+                }
+                let end = (start + n).min(items.len());
+                let batch: Vec<GroupItem<'_>> = (start..end)
+                    .map(|i| GroupItem {
+                        id: items[i].id,
+                        vector: &prepared[i],
+                        attrs: &items[i].attrs,
+                        level: self.random_level(),
+                    })
+                    .collect();
+                if let Err(e) = insert_group_into(&self.metric, &self.graph, &self.epoch, &batch) {
                     *failure.lock() = Some(e);
                     break;
                 }
@@ -519,7 +536,7 @@ fn insert_into<M: Metric>(
     loop {
         let plan = {
             let g = graph.read();
-            g.plan_insert(metric, v, level, epoch.load(Ordering::Acquire))
+            g.plan_insert(metric, v, level, epoch.load(Ordering::Acquire), &[])
         };
         let mut g = graph.write();
         if plan.epoch != epoch.load(Ordering::Acquire) {
@@ -536,8 +553,80 @@ fn insert_into<M: Metric>(
         if let Some(old) = old {
             g.delete_node(old);
         }
-        g.commit_insert(metric, id, v, attrs, &plan);
+        g.commit_insert(metric, id, v, attrs, &plan, &[]);
         return Ok(old.is_some());
+    }
+}
+
+/// Items a thread plans and links under one exclusive hold. Larger groups hand the lock over
+/// less often but keep readers out longer; 8 was the best balance measured.
+const GROUP: usize = 8;
+/// A batch inserts this many nodes one at a time before grouping: while the graph is small each
+/// node matters to the next one's neighbourhood.
+const SEQUENTIAL_UNTIL: usize = 1000;
+
+/// One item of a group insert.
+struct GroupItem<'a> {
+    id: u64,
+    vector: &'a [f32],
+    attrs: &'a Attrs,
+    level: u8,
+}
+
+/// Insert several items with one shared-lock pass to plan and one exclusive hold to link, so that
+/// the lock changes hands once per group instead of once per item. Items are linked in order and
+/// each also considers the ones linked before it in the group as neighbours. Returns how many
+/// items were replaced.
+fn insert_group_into<M: Metric>(
+    metric: &M,
+    graph: &RwLock<Graph>,
+    epoch: &AtomicU64,
+    items: &[GroupItem<'_>],
+) -> Result<usize> {
+    loop {
+        let at = epoch.load(Ordering::Acquire);
+        let peers: Vec<build::Peer<'_>> = items
+            .iter()
+            .map(|i| build::Peer {
+                vector: i.vector,
+                level: i.level,
+            })
+            .collect();
+        // Each plan takes the shared lock on its own, so a writer waiting for the exclusive lock
+        // never has to wait for more than one of them.
+        let mut plans = Vec::with_capacity(items.len());
+        for (k, i) in items.iter().enumerate() {
+            let g = graph.read();
+            if epoch.load(Ordering::Acquire) != at {
+                break;
+            }
+            plans.push(g.plan_insert(metric, i.vector, i.level, at, &peers[..k]));
+        }
+        if plans.len() < items.len() {
+            continue;
+        }
+        let mut g = graph.write();
+        if at != epoch.load(Ordering::Acquire) {
+            continue;
+        }
+        let mut replaced = 0;
+        let mut peers: Vec<u32> = Vec::with_capacity(items.len());
+        for (item, plan) in items.iter().zip(&plans) {
+            if g.len() >= g.cfg.max_nodes {
+                return Err(Error::Full {
+                    nodes: g.len(),
+                    limit: g.cfg.max_nodes,
+                    deleted: g.deleted_count,
+                });
+            }
+            if let Some(old) = g.keys.get(&item.id).copied() {
+                g.delete_node(old);
+                replaced += 1;
+            }
+            let node = g.commit_insert(metric, item.id, item.vector, item.attrs, plan, &peers);
+            peers.push(node);
+        }
+        return Ok(replaced);
     }
 }
 

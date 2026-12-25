@@ -217,19 +217,7 @@ impl Graph {
         limit: usize,
         out: &mut Vec<u32>,
     ) {
-        out.clear();
-        for &(d, c) in cands {
-            if out.len() >= limit {
-                break;
-            }
-            let vc = self.vector(c);
-            if out
-                .iter()
-                .all(|&s| metric.distance(vc, self.vector(s)) >= d)
-            {
-                out.push(c);
-            }
-        }
+        select_by(metric, cands, limit, out, |n| self.vector(n));
     }
 
     /// Approximate heap size in bytes.
@@ -300,5 +288,25 @@ impl Graph {
             }
         }
         Ok(())
+    }
+}
+
+/// The selection rule of [`Graph::select`] over candidates whose vectors come from `vector_of`.
+pub(crate) fn select_by<'a, M: Metric>(
+    metric: &M,
+    cands: &[(f32, u32)],
+    limit: usize,
+    out: &mut Vec<u32>,
+    vector_of: impl Fn(u32) -> &'a [f32],
+) {
+    out.clear();
+    for &(d, c) in cands {
+        if out.len() >= limit {
+            break;
+        }
+        let vc = vector_of(c);
+        if out.iter().all(|&s| metric.distance(vc, vector_of(s)) >= d) {
+            out.push(c);
+        }
     }
 }

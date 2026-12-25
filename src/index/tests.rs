@@ -502,3 +502,73 @@ proptest! {
         }
     }
 }
+
+fn items_of(data: &[Vec<f32>], range: std::ops::Range<usize>) -> Vec<Upsert> {
+    range
+        .map(|i| Upsert {
+            id: i as u64,
+            vector: data[i].clone(),
+            attrs: demo_attrs(i as u64),
+        })
+        .collect()
+}
+
+#[test]
+fn a_single_threaded_batch_insert_is_deterministic() {
+    let (data, queries) = world(1800, 16);
+    let build = || {
+        let ix = index(MetricKind::L2, 16, true);
+        ix.upsert_many(&items_of(&data, 0..900), 1).unwrap();
+        ix.upsert_many(&items_of(&data, 900..1800), 1).unwrap();
+        ix
+    };
+    let (a, b) = (build(), build());
+    a.graph.read().validate().unwrap();
+    let opts = SearchOptions {
+        k: 10,
+        ef: 40,
+        ..Default::default()
+    };
+    for q in &queries {
+        let (ha, sa) = a.search(q, &opts).unwrap();
+        let (hb, sb) = b.search(q, &opts).unwrap();
+        let ids = |h: &[Hit]| {
+            h.iter()
+                .map(|x| (x.id, x.distance.to_bits()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&ha), ids(&hb));
+        assert_eq!(sa.evals, sb.evals, "the two walks visited different graphs");
+    }
+}
+
+#[test]
+fn grouped_inserts_replace_ids_and_stay_searchable() {
+    let (data, queries) = world(2400, 16);
+    let ix = index(MetricKind::L2, 16, false);
+    // Past the point where groups start, with a batch that replaces some stored ids and
+    // inserts new ones, from several threads.
+    ix.upsert_many(&items_of(&data, 0..1500), 3).unwrap();
+    let mut batch = items_of(&data, 1500..2000);
+    for (k, item) in batch.iter_mut().enumerate().take(100) {
+        item.id = k as u64 * 3;
+    }
+    ix.upsert_many(&batch, 3).unwrap();
+    ix.graph.read().validate().unwrap();
+    for (k, item) in batch.iter().enumerate().take(100) {
+        let (v, _) = ix.get(k as u64 * 3).unwrap();
+        assert_eq!(v, item.vector, "id {} was not replaced", item.id);
+    }
+    assert_eq!(ix.stats().live, 1900);
+    let mut model: HashMap<u64, Vec<f32>> = as_map(&data[..1500]);
+    for item in &batch {
+        model.insert(item.id, item.vector.clone());
+    }
+    let opts = SearchOptions {
+        k: 10,
+        ef: 80,
+        ..Default::default()
+    };
+    let r = mean_recall(&ix, &model, &queries, &opts, |_| true);
+    assert!(r >= 0.93, "recall after grouped inserts: {r}");
+}

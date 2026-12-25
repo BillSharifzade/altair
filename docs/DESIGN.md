@@ -32,10 +32,32 @@ split in two:
    the reverse links and prune. This touches `m` to `2m` lists and is short.
 
 Many inserts can plan at once while searches run. Two inserts that plan at the
-same moment do not see each other, so the nodes they add in the same window
-are not linked to each other by their own plans. They still become reachable
-through the shared neighbours, and the recall measurements in the README include
-graphs built this way (the benchmark builds with several threads).
+same moment do not see each other, so each also looks, at commit time, at the
+nodes added since its plan was made (up to the last 1024) and lets those that
+would have made its neighbour list compete for a place under the usual selection
+rule. This keeps recall where one-at-a-time insertion puts it, however many
+threads insert.
+
+A batch of 64 or more upserts uses several threads, and each thread takes
+items eight at a time. For a group it plans every item (each plan under its
+own short shared lock, so a waiting writer never waits for more than one plan),
+then links the whole group under one exclusive hold. A group member also
+competes for neighbours with the members planned before it, which are not in
+the graph yet. This hands the lock over once per eight items instead of once per
+item. Handing it over is the expensive part on a loaded machine, because a
+thread that loses its CPU while others queue for the lock stalls them all. The
+first 1000 nodes of a batch are inserted one at a time, since in a tiny graph
+every node shapes the next one's neighbourhood. With one thread the order is
+fixed and the result is deterministic.
+
+Measured with alternating runs on a machine under other load, 6 threads on 6 CPUs
+(a throwaway probe, not part of the repository): building 100 000 SIFT vectors took
+6.0 s with groups of 8 against 16 s with one lock hold per item, and recall@10 at
+ef 24, 48 and 96 stayed within 0.001. With 30 000 vectors inserted while another
+thread searched, the median exclusive hold went from under 8 µs to under 66 µs and
+the longest from about 0.6 ms to between 0.8 and 1.5 ms. Searches got faster all
+the same, because writers take the lock far less often: median latency 0.56 ms to
+0.23 ms, 99th percentile 2.9 to 3.8 ms down to 0.8 to 0.9 ms.
 
 A graph can be replaced by compaction. Plans carry an epoch and are discarded if
 it changed.
