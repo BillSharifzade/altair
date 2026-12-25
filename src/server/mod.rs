@@ -28,6 +28,8 @@ pub struct ServerConfig {
     pub max_connections: usize,
     /// Most requests being worked on at once; further ones get 503.
     pub max_inflight: usize,
+    /// Host names, besides `localhost` and IP addresses, accepted in the `Host` header.
+    pub allowed_hosts: Vec<String>,
     /// Time a client has to send a request's headers.
     pub header_timeout: Duration,
     /// Time a client has to send a request's body.
@@ -43,6 +45,7 @@ impl ServerConfig {
         Self {
             addr,
             token: None,
+            allowed_hosts: Vec::new(),
             max_connections: 256,
             max_inflight: 32,
             header_timeout: Duration::from_secs(10),

@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{BIN, Server, cli, request, request_full};
+use common::{BIN, Server, cli, request, request_full, request_with};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -190,7 +190,7 @@ fn oversized_and_slow_requests_are_cut_off() {
     // A declared body larger than the limit is refused before it is read.
     let mut c = TcpStream::connect(s.addr).unwrap();
     c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    c.write_all(b"POST /v1/search HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: 99999999\r\n\r\n").unwrap();
+    c.write_all(b"POST /v1/search HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 99999999\r\n\r\n").unwrap();
     let mut out = String::new();
     c.read_to_string(&mut out).unwrap();
     assert!(out.starts_with("HTTP/1.1 413"), "{out}");
@@ -198,7 +198,8 @@ fn oversized_and_slow_requests_are_cut_off() {
     // A client that never finishes its headers is dropped.
     let mut c = TcpStream::connect(s.addr).unwrap();
     c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    c.write_all(b"GET /health HTTP/1.1\r\nHost: x\r\n").unwrap();
+    c.write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\n")
+        .unwrap();
     let t = Instant::now();
     let mut buf = [0u8; 64];
     let n = c.read(&mut buf).unwrap_or(0);
@@ -376,5 +377,105 @@ fn terminating_the_server_writes_a_snapshot_and_exits_cleanly() {
     assert!(
         out.contains("snapshot") && out.contains("log position 1"),
         "{out}"
+    );
+}
+
+#[test]
+fn pages_on_other_sites_cannot_use_the_api() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = new_db(tmp.path(), 3, "l2");
+    let s = Server::start(
+        std::path::Path::new(&db),
+        41311,
+        &["--allow-host", "vectors.internal"],
+    );
+    let body = r#"{"ops":[{"op":"upsert","id":1,"vector":[1,2,3]}]}"#;
+    let call = |method: &str, path: &str, body: Option<&str>, extra: &[(&str, &str)]| {
+        let (code, _, text) = request_with(s.addr, method, path, body, None, extra).unwrap();
+        (code, text)
+    };
+    let port = s.addr.port();
+    let own_origin = format!("http://localhost:{port}");
+
+    // A page on another site posting a "simple" request: the browser sends Origin and no preflight.
+    for extra in [
+        vec![
+            ("Origin", "http://evil.example"),
+            ("Content-Type", "text/plain"),
+        ],
+        vec![("Origin", "null"), ("Content-Type", "text/plain")],
+        vec![("Sec-Fetch-Site", "cross-site")],
+        vec![("Sec-Fetch-Site", "same-site")],
+    ] {
+        for path in ["/v1/batch", "/v1/compact", "/v1/checkpoint"] {
+            let b = (path == "/v1/batch").then_some(body);
+            let (code, text) = call("POST", path, b, &extra);
+            assert_eq!(code, 403, "{path} {extra:?}: {text}");
+            assert!(text.contains("forbidden"), "{text}");
+        }
+    }
+    // Nothing was stored by those requests.
+    assert_eq!(call("GET", "/v1/info", None, &[]).0, 200);
+    assert!(call("GET", "/v1/info", None, &[]).1.contains("\"live\":0"));
+
+    // DNS rebinding: the page arrives under the attacker's own name.
+    for path in ["/", "/health", "/v1/info", "/v1/vectors/1"] {
+        let (code, text) = call("GET", path, None, &[("Host", "evil.example:41311")]);
+        assert_eq!(code, 403, "{path}: {text}");
+    }
+    assert_eq!(
+        call(
+            "GET",
+            "/v1/info",
+            None,
+            &[("Host", "localhost.evil.example")]
+        )
+        .0,
+        403
+    );
+
+    // What a legitimate client sends still works: no headers, the page's own origin, an IP
+    // address, and a host the operator allowed.
+    assert_eq!(call("POST", "/v1/batch", Some(body), &[]).0, 200);
+    let origin = [
+        ("Origin", own_origin.as_str()),
+        ("Sec-Fetch-Site", "same-origin"),
+    ];
+    assert_eq!(call("GET", "/v1/info", None, &origin).0, 200);
+    assert_eq!(
+        call("GET", "/v1/info", None, &[("Host", "127.0.0.1")]).0,
+        200
+    );
+    assert_eq!(
+        call("GET", "/v1/info", None, &[("Host", "[::1]:7700")]).0,
+        200
+    );
+    assert_eq!(
+        call("GET", "/v1/info", None, &[("Host", "Vectors.Internal:9")]).0,
+        200
+    );
+}
+
+#[test]
+fn head_answers_like_get_without_a_body() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = new_db(tmp.path(), 3, "l2");
+    let s = Server::start(std::path::Path::new(&db), 41312, &[]);
+    for path in ["/", "/health", "/v1/info"] {
+        let (code, head, body) = request_full(s.addr, "HEAD", path, None, None).unwrap();
+        let (gcode, ghead, _) = request_full(s.addr, "GET", path, None, None).unwrap();
+        assert_eq!((code, body.as_str()), (gcode, ""), "{path}");
+        let len = |h: &str| {
+            h.lines()
+                .find(|l| l.to_lowercase().starts_with("content-length"))
+                .map(str::to_lowercase)
+        };
+        assert_eq!(len(&head), len(&ghead), "{path}");
+    }
+    assert_eq!(
+        request_full(s.addr, "HEAD", "/v1/nowhere", None, None)
+            .unwrap()
+            .0,
+        404
     );
 }

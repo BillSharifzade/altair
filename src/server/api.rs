@@ -10,7 +10,7 @@ use crate::wal::Op;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
-use hyper::header::{self, HeaderValue};
+use hyper::header::{self, HeaderMap, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -53,12 +53,12 @@ impl From<Error> for ApiError {
                 "index_full",
                 e.to_string(),
             ),
-            // Details of storage failures go to the log, not to the client.
             Error::Failed => Self::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "database_failed",
                 e.to_string(),
             ),
+            // Details of storage failures go to the log, not to the client.
             Error::Corrupt { .. } | Error::Io { .. } | Error::Locked(_) => {
                 eprintln!("altair: internal error: {e}");
                 Self::new(
@@ -112,6 +112,64 @@ fn error_response(e: &ApiError) -> Resp {
     r
 }
 
+/// The host part of a `Host` header value, lower-cased, without port or brackets.
+fn host_name(value: &str) -> String {
+    let name = if let Some(rest) = value.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        value.split(':').next().unwrap_or("")
+    };
+    name.trim_end_matches('.').to_ascii_lowercase()
+}
+
+/// Refuse requests that a web page could make on a visitor's behalf.
+///
+/// A page the user is looking at can send requests to a server on their own machine. Browsers
+/// do not let it read the answers, but a request can still do harm, and with DNS rebinding the
+/// page can pass for the server's own origin and read as well. Two checks stop both:
+///
+/// * `Host` must be `localhost`, an IP address, or a name given with `--allow-host`. A rebound
+///   page always arrives under the attacker's own name.
+/// * On `/v1/` routes, an `Origin` header (sent by browsers on cross-origin and on every `POST`)
+///   must match `Host`, and `Sec-Fetch-Site`, if present, must say the request is not cross-site.
+///
+/// Clients that are not browsers send neither header and pass.
+fn guard(headers: &HeaderMap, allowed_hosts: &[String], api: bool) -> Result<(), ApiError> {
+    let forbidden = |m: &str| ApiError::new(StatusCode::FORBIDDEN, "forbidden", m.to_owned());
+    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
+    if let Some(h) = host {
+        let name = host_name(h);
+        let ok = name == "localhost"
+            || name.parse::<std::net::IpAddr>().is_ok()
+            || allowed_hosts.contains(&name);
+        if !ok {
+            return Err(forbidden(&format!(
+                "the Host {h:?} is not one this server answers to; use localhost or an IP address, \
+                 or start the server with --allow-host {name}"
+            )));
+        }
+    }
+    if !api {
+        return Ok(());
+    }
+    if let Some(origin) = headers.get(header::ORIGIN) {
+        let origin = origin.to_str().unwrap_or("");
+        let authority = origin.split_once("://").map(|(_, a)| a);
+        let same = matches!((authority, host), (Some(a), Some(h)) if a.eq_ignore_ascii_case(h));
+        if !same {
+            return Err(forbidden(
+                "this request comes from another origin; browsers may only use this API from the page it serves",
+            ));
+        }
+    }
+    if let Some(site) = headers.get("sec-fetch-site")
+        && !matches!(site.to_str(), Ok("same-origin" | "none"))
+    {
+        return Err(forbidden("this request was made by a page on another site"));
+    }
+    Ok(())
+}
+
 pub(crate) async fn handle(st: Arc<State>, req: Request<Incoming>) -> Resp {
     match route(&st, req).await {
         Ok(r) => r,
@@ -133,8 +191,17 @@ fn authorised(st: &State, req: &Request<Incoming>) -> bool {
 }
 
 async fn route(st: &Arc<State>, req: Request<Incoming>) -> Result<Resp, ApiError> {
-    let method = req.method().clone();
+    // HEAD answers like GET; hyper leaves the body out.
+    let method = match req.method() {
+        &Method::HEAD => Method::GET,
+        m => m.clone(),
+    };
     let path = req.uri().path().to_owned();
+    guard(
+        req.headers(),
+        &st.cfg.allowed_hosts,
+        path.starts_with("/v1/") || path == "/v1",
+    )?;
     let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
     match (method.clone(), segs.as_slice()) {
         (Method::GET, [""]) => {
@@ -613,4 +680,82 @@ fn trace_json(t: &Trace) -> Value {
         "results": t.results,
         "truncated": t.truncated,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn headers(pairs: &[(&'static str, &str)]) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        for (k, v) in pairs {
+            h.insert(*k, HeaderValue::from_str(v).unwrap());
+        }
+        h
+    }
+
+    fn allowed(h: &[(&'static str, &str)], api: bool) -> bool {
+        guard(&headers(h), &["db.internal".to_owned()], api).is_ok()
+    }
+
+    #[test]
+    fn host_names_are_taken_apart() {
+        assert_eq!(host_name("LocalHost:7700"), "localhost");
+        assert_eq!(host_name("localhost."), "localhost");
+        assert_eq!(host_name("[::1]:7700"), "::1");
+        assert_eq!(host_name("127.0.0.1"), "127.0.0.1");
+        assert_eq!(host_name(""), "");
+    }
+
+    #[test]
+    fn only_local_names_addresses_and_listed_hosts_pass() {
+        for ok in [
+            "localhost:7700",
+            "LOCALHOST",
+            "127.0.0.1:41300",
+            "[::1]:7700",
+            "10.1.2.3:80",
+            "db.internal:7700",
+        ] {
+            assert!(allowed(&[("host", ok)], false), "{ok}");
+        }
+        for bad in [
+            "evil.example",
+            "evil.example:7700",
+            "localhost.evil.example",
+            "127.0.0.1.evil.example",
+            "db.internal.evil.example",
+            "",
+            "[",
+        ] {
+            assert!(!allowed(&[("host", bad)], false), "{bad:?}");
+        }
+        // No Host at all is an HTTP/1.0 client, not a browser.
+        assert!(allowed(&[], true));
+    }
+
+    #[test]
+    fn a_browser_may_only_use_the_api_from_the_page_the_server_serves() {
+        let host = ("host", "127.0.0.1:7700");
+        assert!(allowed(&[host, ("origin", "http://127.0.0.1:7700")], true));
+        assert!(allowed(&[host, ("sec-fetch-site", "same-origin")], true));
+        assert!(allowed(&[host, ("sec-fetch-site", "none")], true));
+        for origin in [
+            "http://evil.example",
+            "http://127.0.0.1:7701",
+            "http://localhost:7700",
+            "null",
+            "",
+        ] {
+            assert!(!allowed(&[host, ("origin", origin)], true), "{origin:?}");
+        }
+        for site in ["cross-site", "same-site", "", "same-origin, cross-site"] {
+            assert!(
+                !allowed(&[host, ("sec-fetch-site", site)], true),
+                "{site:?}"
+            );
+        }
+        // The page itself and the health check are not subject to the origin rules.
+        assert!(allowed(&[host, ("sec-fetch-site", "cross-site")], false));
+    }
 }

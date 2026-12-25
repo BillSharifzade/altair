@@ -141,6 +141,10 @@ enum Command {
         /// File holding the bearer token; the `ALTAIR_TOKEN` variable is used if this is not given.
         #[arg(long)]
         token_file: Option<PathBuf>,
+        /// A host name, besides `localhost` and IP addresses, that clients may use in the URL.
+        /// Requests with any other `Host` are refused (this blocks DNS rebinding). Repeatable.
+        #[arg(long = "allow-host", value_name = "NAME")]
+        allow_host: Vec<String>,
         /// Seconds a client may take to send the headers of a request.
         #[arg(long, default_value_t = 10)]
         header_timeout_secs: u64,
@@ -293,12 +297,14 @@ pub fn run(cli: Cli) -> Result<()> {
             db,
             addr,
             token_file,
+            allow_host,
             header_timeout_secs,
             checkpoint_secs,
         } => serve(
             &db,
             addr,
             token_file.as_deref(),
+            allow_host,
             header_timeout_secs,
             checkpoint_secs,
         ),
@@ -563,6 +569,7 @@ fn serve(
     db: &DbArgs,
     addr: SocketAddr,
     token_file: Option<&Path>,
+    allow_host: Vec<String>,
     header_timeout_secs: u64,
     checkpoint_secs: u64,
 ) -> Result<()> {
@@ -577,6 +584,7 @@ fn serve(
     let database = Arc::new(database);
     let mut cfg = ServerConfig::new(addr);
     cfg.token = token;
+    cfg.allowed_hosts = allow_host.iter().map(|h| h.to_ascii_lowercase()).collect();
     cfg.header_timeout = Duration::from_secs(header_timeout_secs.max(1));
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
