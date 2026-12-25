@@ -54,6 +54,11 @@ impl From<Error> for ApiError {
                 e.to_string(),
             ),
             // Details of storage failures go to the log, not to the client.
+            Error::Failed => Self::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "database_failed",
+                e.to_string(),
+            ),
             Error::Corrupt { .. } | Error::Io { .. } | Error::Locked(_) => {
                 eprintln!("altair: internal error: {e}");
                 Self::new(

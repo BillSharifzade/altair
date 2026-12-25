@@ -398,17 +398,15 @@ impl<F: LogFile> Wal<F> {
     /// Switch to a new log file after a checkpoint. Everything up to `last_seq` is in the snapshot,
     /// so waiters for those records are released.
     ///
-    /// # Errors
-    /// Fails if the new file cannot produce a sync handle.
-    pub fn replace_file(&self, file: F, last_seq: u64) -> io::Result<()> {
-        let syncer = file.syncer()?;
+    /// The caller prepares `file` and its `syncer` beforehand, so that the switch itself cannot fail
+    /// and the log never keeps writing to a file that no longer has a name.
+    pub fn replace_file(&self, file: F, syncer: Syncer, last_seq: u64) {
         let mut st = self.state.lock();
         st.file = file;
         st.syncer = syncer;
         st.appended = last_seq;
         st.synced = last_seq;
         self.done.notify_all();
-        Ok(())
     }
 }
 

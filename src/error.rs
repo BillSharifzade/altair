@@ -36,6 +36,10 @@ pub enum Error {
         /// What was wrong.
         detail: String,
     },
+    /// An earlier internal failure left the database unable to promise durability, so it
+    /// refuses writes until it is restarted and recovers from what is on disk.
+    #[error("the database hit an internal error earlier and refuses writes; restart it to recover")]
+    Failed,
     /// The database directory is in use by another process.
     #[error("{0} is locked by another altair process")]
     Locked(String),

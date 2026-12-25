@@ -175,12 +175,48 @@ impl LogFile for FileLog {
 
     fn syncer(&self) -> io::Result<Syncer> {
         let f = self.file.try_clone()?;
-        Ok(Arc::new(move || f.sync_data()))
+        Ok(Arc::new(move || {
+            hit(Step::LogSync)?;
+            f.sync_data()
+        }))
     }
 
     fn len(&self) -> u64 {
         self.len
     }
+}
+
+/// Places where the tests make the database fail, to check that nothing acknowledged is lost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    SnapshotWrite,
+    SnapshotRename,
+    SnapshotDirSync,
+    LogPrepare,
+    LogRename,
+    LogDirSync,
+    LogSync,
+}
+
+#[cfg(test)]
+thread_local! {
+    static FAULT: std::cell::Cell<Option<Step>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn hit(step: Step) -> io::Result<()> {
+    if FAULT.get() == Some(step) {
+        Err(io::Error::other(format!("injected failure at {step:?}")))
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(test))]
+#[inline(always)]
+#[allow(clippy::unnecessary_wraps)]
+fn hit(_: Step) -> io::Result<()> {
+    Ok(())
 }
 
 fn ioe(context: impl Into<String>) -> impl FnOnce(io::Error) -> Error {
@@ -206,25 +242,61 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     path.parent().map_or(Ok(()), sync_dir)
 }
 
+/// A new log file that is complete and synced under a temporary name. Everything that can fail
+/// short of the rename has been done, so installing it changes nothing if it fails.
+struct PreparedLog {
+    tmp: PathBuf,
+    path: PathBuf,
+    log: FileLog,
+    syncer: Syncer,
+}
+
+impl PreparedLog {
+    /// Move the file to its final name. On failure the old log is untouched.
+    fn install(self) -> Result<(FileLog, Syncer)> {
+        let renamed = hit(Step::LogRename).and_then(|()| fs::rename(&self.tmp, &self.path));
+        if let Err(e) = renamed {
+            let _ = fs::remove_file(&self.tmp);
+            return Err(Error::io("renaming the new log into place", e));
+        }
+        Ok((self.log, self.syncer))
+    }
+}
+
 impl FileLog {
-    /// Create a log file holding only its header, durably.
-    fn create(path: &Path, first_seq: u64) -> Result<Self> {
+    /// Write a log file holding only its header, durably, under a temporary name, and open it for
+    /// appending.
+    fn prepare(path: &Path, first_seq: u64) -> Result<PreparedLog> {
         let header = wal::file_header(first_seq);
         let tmp = path.with_extension("tmp");
-        let mut f = File::create(&tmp).map_err(ioe(format!("creating {}", tmp.display())))?;
-        f.write_all(&header)
-            .map_err(ioe("writing the log header"))?;
-        f.sync_all().map_err(ioe("syncing the log header"))?;
-        fs::rename(&tmp, path).map_err(ioe("renaming the new log into place"))?;
-        path.parent().map_or(Ok(()), sync_dir)?;
-        let file = OpenOptions::new()
+        hit(Step::LogPrepare).map_err(ioe("creating the new log"))?;
+        let _ = fs::remove_file(&tmp);
+        let mut file = OpenOptions::new()
+            .create_new(true)
             .append(true)
-            .open(path)
-            .map_err(ioe(format!("opening {}", path.display())))?;
-        Ok(Self {
+            .open(&tmp)
+            .map_err(ioe(format!("creating {}", tmp.display())))?;
+        file.write_all(&header)
+            .map_err(ioe("writing the log header"))?;
+        file.sync_all().map_err(ioe("syncing the log header"))?;
+        let log = Self {
             file,
             len: header.len() as u64,
+        };
+        let syncer = log.syncer().map_err(ioe("duplicating the log handle"))?;
+        Ok(PreparedLog {
+            tmp,
+            path: path.to_owned(),
+            log,
+            syncer,
         })
+    }
+
+    /// Create a log file holding only its header, durably.
+    fn create(path: &Path, first_seq: u64) -> Result<Self> {
+        let (log, _) = Self::prepare(path, first_seq)?.install()?;
+        path.parent().map_or(Ok(()), sync_dir)?;
+        Ok(log)
     }
 
     fn open(path: &Path, keep: u64) -> Result<Self> {
@@ -249,7 +321,7 @@ impl Db {
     /// Fails if the configuration is out of range, a database exists, or files cannot be written.
     pub fn create(dir: &Path, cfg: &DbConfig, opts: Options) -> Result<Self> {
         cfg.index_config().validate()?;
-        fs::create_dir_all(dir).map_err(ioe(format!("creating {}", dir.display())))?;
+        create_dir_durably(dir)?;
         if dir.join(CONFIG).exists() {
             return Err(Error::invalid(format!(
                 "{} already holds a database",
@@ -443,9 +515,7 @@ impl Db {
         let (outcome, seq) = {
             let _gate = self.gate.lock();
             if self.failed.load(Ordering::Acquire) {
-                return Err(Error::invalid(
-                    "the database hit an internal error earlier and refuses writes; restart it to recover",
-                ));
+                return Err(Error::Failed);
             }
             pre(&self.index)?;
             let inserts = ops
@@ -475,9 +545,10 @@ impl Db {
             self.maintain();
             (outcome, seq)
         };
-        self.wal
-            .wait_durable(seq)
-            .map_err(|e| Error::io("syncing the log", e))?;
+        self.wal.wait_durable(seq).map_err(|e| {
+            self.failed.store(true, Ordering::Release);
+            Error::io("syncing the log", e)
+        })?;
         Ok(outcome)
     }
 
@@ -487,8 +558,10 @@ impl Db {
         if s.deleted >= 1024 && s.deleted * 4 > s.live + s.deleted {
             let _ = self.index.compact(self.opts.threads);
         }
-        if self.wal.len() > self.opts.checkpoint_bytes {
-            let _ = self.checkpoint_locked();
+        if self.wal.len() > self.opts.checkpoint_bytes
+            && let Err(e) = self.checkpoint_locked()
+        {
+            eprintln!("altair: automatic checkpoint failed: {e}");
         }
     }
 
@@ -511,9 +584,14 @@ impl Db {
     }
 
     fn checkpoint_locked(&self) -> Result<u64> {
+        if self.failed.load(Ordering::Acquire) {
+            return Err(Error::Failed);
+        }
         let seq = self.wal.last_seq();
-        let tmp = self.dir.join(SNAPSHOT).with_extension("tmp");
+        let snapshot = self.dir.join(SNAPSHOT);
+        let tmp = snapshot.with_extension("tmp");
         {
+            hit(Step::SnapshotWrite).map_err(ioe("creating the snapshot"))?;
             let f = File::create(&tmp).map_err(ioe(format!("creating {}", tmp.display())))?;
             let mut w = BufWriter::with_capacity(1 << 20, f);
             self.index.write_snapshot(&mut w, seq)?;
@@ -522,13 +600,26 @@ impl Db {
                 .map_err(|e| Error::io("flushing the snapshot", e.into_error()))?;
             f.sync_all().map_err(ioe("syncing the snapshot"))?;
         }
-        fs::rename(&tmp, self.dir.join(SNAPSHOT))
+        hit(Step::SnapshotRename)
+            .and_then(|()| fs::rename(&tmp, &snapshot))
             .map_err(ioe("renaming the snapshot into place"))?;
+        hit(Step::SnapshotDirSync).map_err(ioe("syncing the directory"))?;
         sync_dir(&self.dir)?;
-        let fresh = FileLog::create(&self.dir.join(WAL), seq + 1)?;
-        self.wal
-            .replace_file(fresh, seq)
-            .map_err(ioe("switching to the new log"))?;
+        // The snapshot is in place. Until the log is switched, the old log still holds every
+        // record, so a failure up to the rename below leaves a database that is correct as it is.
+        let (fresh, syncer) = FileLog::prepare(&self.dir.join(WAL), seq + 1)?.install()?;
+        // From here the name `wal.log` belongs to the new file, so the log must follow it; the
+        // switch cannot fail.
+        self.wal.replace_file(fresh, syncer, seq);
+        if let Err(e) = hit(Step::LogDirSync)
+            .map_err(ioe("syncing the directory"))
+            .and_then(|()| sync_dir(&self.dir))
+        {
+            // The rename may not survive a power cut. Records written to the new log would then be
+            // lost, so promise nothing more.
+            self.failed.store(true, Ordering::Release);
+            return Err(e);
+        }
         Ok(seq)
     }
 
@@ -576,6 +667,26 @@ fn check_id(id: u64) -> Result<()> {
         return Err(Error::invalid(format!(
             "id {id} is above {MAX_ID}, the largest id that JSON clients can represent exactly"
         )));
+    }
+    Ok(())
+}
+
+/// Create `dir` and any missing parents, and sync the parent of each directory made, so that a
+/// power cut soon afterwards cannot lose a directory that later writes were acknowledged in.
+fn create_dir_durably(dir: &Path) -> Result<()> {
+    let mut missing = Vec::new();
+    let mut at = Some(dir);
+    while let Some(p) = at.filter(|p| !p.as_os_str().is_empty() && !p.exists()) {
+        missing.push(p);
+        at = p.parent();
+    }
+    fs::create_dir_all(dir).map_err(ioe(format!("creating {}", dir.display())))?;
+    for made in missing.iter().rev() {
+        let parent = made
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        sync_dir(parent)?;
     }
     Ok(())
 }
@@ -781,6 +892,113 @@ mod tests {
         assert_holds(&db, &data, 8..150);
         assert_eq!(db.get(1000).unwrap().0, data[0]);
         assert!(db.info().snapshot_bytes > 0);
+    }
+
+    /// Makes one step fail on this thread until dropped.
+    struct Inject;
+
+    impl Inject {
+        fn at(step: Step) -> Self {
+            FAULT.set(Some(step));
+            Self
+        }
+    }
+
+    impl Drop for Inject {
+        fn drop(&mut self) {
+            FAULT.set(None);
+        }
+    }
+
+    /// Reopen after dropping `db` without a clean shutdown and check every id in `acked`.
+    fn assert_recovers(dir: &Path, db: Db, data: &[Vec<f32>], acked: &[usize]) {
+        drop(db);
+        let (db, _) = Db::open(dir, opts()).unwrap();
+        for &i in acked {
+            assert_holds(&db, data, i..i + 1);
+        }
+    }
+
+    #[test]
+    fn a_failure_at_any_step_of_a_checkpoint_loses_no_acknowledged_write() {
+        let steps = [
+            (Step::SnapshotWrite, false),
+            (Step::SnapshotRename, false),
+            (Step::SnapshotDirSync, false),
+            (Step::LogPrepare, false),
+            (Step::LogRename, false),
+            (Step::LogDirSync, true),
+        ];
+        for (step, poisons) in steps {
+            let dir = TempDir::new().unwrap();
+            let db = Db::create(dir.path(), &cfg(), opts()).unwrap();
+            let data = clustered(80, 8, 3);
+            let mut acked: Vec<usize> = (0..40).collect();
+            for &i in &acked {
+                db.apply(vec![upsert(i as u64, &data[i])]).unwrap();
+            }
+            {
+                let _fault = Inject::at(step);
+                assert!(
+                    db.checkpoint().is_err(),
+                    "{step:?} should fail the checkpoint"
+                );
+            }
+            for (i, v) in data.iter().enumerate().skip(40) {
+                match db.apply(vec![upsert(i as u64, v)]) {
+                    Ok(_) => acked.push(i),
+                    Err(e) => {
+                        assert!(poisons, "{step:?}: a write was refused: {e}");
+                        assert!(matches!(e, Error::Failed), "{step:?}: {e}");
+                    }
+                }
+            }
+            assert_eq!(
+                acked.len() == 80,
+                !poisons,
+                "{step:?}: the database {} writes after the failure",
+                if poisons { "accepted" } else { "refused" }
+            );
+            if !poisons {
+                // A later checkpoint works and recovery sees all of it.
+                db.checkpoint().unwrap();
+                db.apply(vec![upsert(1000, &data[0])]).unwrap();
+            }
+            assert_recovers(dir.path(), db, &data, &acked);
+        }
+    }
+
+    #[test]
+    fn writes_after_a_failed_log_sync_are_refused_with_their_own_error() {
+        let dir = TempDir::new().unwrap();
+        let db = Db::create(dir.path(), &cfg(), opts()).unwrap();
+        let data = clustered(10, 8, 3);
+        db.apply(vec![upsert(0, &data[0])]).unwrap();
+        {
+            let _fault = Inject::at(Step::LogSync);
+            assert!(matches!(
+                db.apply(vec![upsert(1, &data[1])]),
+                Err(Error::Io { .. })
+            ));
+        }
+        assert!(matches!(
+            db.apply(vec![upsert(2, &data[2])]),
+            Err(Error::Failed)
+        ));
+        assert!(matches!(db.delete(0), Err(Error::Failed)));
+        assert!(matches!(db.checkpoint(), Err(Error::Failed)));
+        // Reads keep working, and what was acknowledged is still there after a restart.
+        assert!(db.get(0).is_some());
+        assert_recovers(dir.path(), db, &data, &[0]);
+    }
+
+    #[test]
+    fn create_builds_missing_parent_directories() {
+        let dir = TempDir::new().unwrap();
+        let nested = dir.path().join("a").join("b").join("db");
+        let db = Db::create(&nested, &cfg(), opts()).unwrap();
+        drop(db);
+        assert!(Db::open(&nested, opts()).is_ok());
     }
 
     #[test]
