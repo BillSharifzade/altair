@@ -58,30 +58,30 @@ The server binds to 127.0.0.1. To listen elsewhere, give it a token of at least 
 
 ## Measured results
 
-**100 000 vectors** (the first 100 000 of the SIFT1M base set, 128 dimensions, L2), the 1 000 official queries, k = 10. Intel Core i7-13620H restricted to 6 threads, measured under load (load average 4.65 at the start). One run; expect several percent of variation. Recall is against exact brute-force search over the raw vectors, computed by the benchmark.
+**100 000 vectors** (the first 100 000 of the SIFT1M base set, 128 dimensions, L2), the 1 000 official queries, k = 10. Intel Core i7-13620H, 10 threads, otherwise idle. One run; expect several percent of variation. Recall is against exact brute-force search over the raw vectors, computed by the benchmark.
 
-Reproduce with `scripts/bench.sh`. It downloads the 168 MB SIFT archive once; the run that produced these figures took 2 min 43 s after the build.
+Reproduce with `scripts/bench.sh`. It downloads the 168 MB SIFT archive once and takes about three minutes after the build.
 
 ![Recall against queries per second](assets/recall-qps.svg)
 
 | walk on | build | resident per vector | recall@10 | ef | queries/s, 1 thread | p50 | p99 |
 |---|---|---|---|---|---|---|---|
-| full vectors | 16.2 s | 803 B | 0.918 | 24 | 26 848 | 36 µs | 73 µs |
-| full vectors | 16.2 s | 803 B | 0.974 | 48 | 15 736 | 62 µs | 124 µs |
-| full vectors | 16.2 s | 803 B | 0.995 | 96 | 7 522 | 135 µs | 227 µs |
-| 8-bit codes, exact rescore | 15.8 s | 935 B | 0.918 | 24 | 44 759 | 22 µs | 34 µs |
-| 8-bit codes, exact rescore | 15.8 s | 935 B | 0.974 | 48 | 22 953 | 44 µs | 70 µs |
-| 8-bit codes, exact rescore | 15.8 s | 935 B | 0.994 | 96 | 12 936 | 79 µs | 113 µs |
+| full vectors | 3.6 s | 853 B | 0.920 | 24 | 30 855 | 32 µs | 53 µs |
+| full vectors | 3.6 s | 853 B | 0.974 | 48 | 18 849 | 54 µs | 87 µs |
+| full vectors | 3.6 s | 853 B | 0.995 | 96 | 10 292 | 97 µs | 147 µs |
+| 8-bit codes, exact rescore | 4.2 s | 995 B | 0.920 | 24 | 37 212 | 26 µs | 40 µs |
+| 8-bit codes, exact rescore | 4.2 s | 995 B | 0.975 | 48 | 24 446 | 41 µs | 59 µs |
+| 8-bit codes, exact rescore | 4.2 s | 995 B | 0.994 | 96 | 14 216 | 70 µs | 102 µs |
 
-Builds used 6 threads. "Resident" is the growth of the process's resident memory per stored vector; a vector alone is 512 bytes. With ef = 64, six threads together answered 47 301 queries/s on full vectors and 64 744 on codes.
+Builds used 10 threads. "Resident" is the growth of the process's resident memory per stored vector; a vector alone is 512 bytes. With ef = 64, ten threads together answered 82 311 queries/s on full vectors and 108 399 on codes.
 
-**Quantisation costs memory here.** The index keeps the 8-bit codes next to the `f32` vectors, which it needs for exact rescoring, so memory goes up by about a sixth and the walk gets 1.5 to 1.7 times faster at equal recall. It does not make the index smaller.
+**Quantisation costs memory here.** The index keeps the 8-bit codes next to the `f32` vectors, which it needs for exact rescoring, so memory goes up by about a sixth and the walk gets 1.2 to 1.4 times faster at equal recall. It does not make the index smaller.
 
 More in [docs/BENCHMARKS.md](docs/BENCHMARKS.md):
 
 - **Filters.** At 50%, 10%, 1% and 0.1% of items matching, recall is 0.996 to 1.000. The automatic choice is a walk at 50% and an exact scan below that. The attributes are unrelated to where a vector sits in space, which makes this easier than a filter that picks a region; that case was not measured.
-- **Deleting and updating.** After deleting 40% and replacing the vector of 30% of the rest, recall@10 is 0.9935 before compaction and 0.9876 after.
-- **SIMD.** One L2 distance at 128 dimensions takes 10.6 ns with AVX2 and 19.4 ns in the portable kernel; on 8-bit codes, 7.4 ns and 39.7 ns.
+- **Deleting and updating.** After deleting 40% and replacing the vector of 30% of the rest, recall@10 is 0.993 before compaction and 0.988 after.
+- **SIMD.** One L2 distance at 128 dimensions takes 8.8 ns with AVX2 and 17.0 ns in the portable kernel; on 8-bit codes, 6.3 ns and 33.2 ns.
 
 ### Crash test
 
@@ -116,7 +116,7 @@ Two optional hooks, `prepare` and `quantized`, are described in [docs/DESIGN.md]
 - Attributes are integers, booleans and strings (32 per vector). No floats, no text search.
 - AVX2 only; other CPUs use the portable kernels and have not been measured. NEON is not implemented.
 - Plain HTTP only: the token travels unencrypted, so put TLS in front of it on any network you do not trust. There has been no independent security review.
-- Opening from a log alone rebuilds the graph: 100 000 vectors took about 90 seconds, measured under load. `load` and a clean shutdown leave a snapshot, which opens much faster.
+- Opening from a log alone rebuilds the graph: 100 000 vectors written in batches of 1 000 took 5.5 seconds on 10 threads. `load` and a clean shutdown leave a snapshot, which opens much faster.
 - Benchmarks use 100 000 vectors; nothing is claimed for larger sets.
 
 ## Data and licence
