@@ -2,7 +2,7 @@
 name = "altair"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.95"
 description = "A vector search database in a single binary: HNSW, filters during the walk, a checksummed write-ahead log and atomic snapshots."
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/BillSharifzade/altair"

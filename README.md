@@ -8,7 +8,7 @@ A vector search database in one Rust binary: an HNSW index with filters applied 
 
 ## Try it
 
-The manifest declares Rust 1.89 as the minimum; it has only been built with 1.100.
+Needs Rust 1.95 or newer.
 
 ```sh
 cargo build --release
