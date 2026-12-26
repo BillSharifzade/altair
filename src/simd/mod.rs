@@ -229,10 +229,19 @@ mod tests {
             let i = pos.index(a.len());
             a[i] = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.0][which as usize];
             let s = Kernels::scalar();
+            // Rounding grows with the terms, not with their sum: an inner
+            // product can cancel to almost nothing.
+            let (l2_mag, dot_mag) = (ref_l2(&a, &b).1, ref_dot(&a, &b).1);
             for k in all() {
-                for (x, y) in [((k.l2)(&a, &b), (s.l2)(&a, &b)), ((k.dot)(&a, &b), (s.dot)(&a, &b))] {
+                for (x, y, mag) in [
+                    ((k.l2)(&a, &b), (s.l2)(&a, &b), l2_mag),
+                    ((k.dot)(&a, &b), (s.dot)(&a, &b), dot_mag),
+                ] {
+                    let near = x.is_finite()
+                        && y.is_finite()
+                        && (f64::from(x) - f64::from(y)).abs() <= 1e-5 * mag + 1e-6;
                     prop_assert!(
-                        (x.is_nan() && y.is_nan()) || x == y || (x - y).abs() <= 1e-4 * y.abs(),
+                        (x.is_nan() && y.is_nan()) || x == y || near,
                         "{} {x} vs {y} with {}", k.name, a[i]
                     );
                 }
